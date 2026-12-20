@@ -152,8 +152,12 @@ async function assertSepolia() {
   try {
     await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: SEPOLIA.chainId }] });
   } catch (e) {
-    // 4902 = unrecognized chain: add it
-    if (e?.code === 4902) {
+    // 4902 = unrecognized chain: add it. Some wallets (Rabby witnessed
+    // live, Dec 20) reject the switch with the message text
+    // "Unrecognized chain ID 0xaa36a7. Try adding the chain using
+    // wallet_switchEthereumChain first" instead of the numeric code —
+    // treat a chain-recognition refusal as the add-chain path either way.
+    if (e?.code === 4902 || /unrecognized chain/i.test(e?.message || "")) {
       await provider.request({ method: "wallet_addEthereumChain", params: [SEPOLIA] });
     } else throw e;
   }
