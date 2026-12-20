@@ -247,6 +247,23 @@ function paintRows(p) {
         $("txLink").textContent = txHash;
         $("connected").classList.add("hidden");
         $("done").classList.remove("hidden");
+        // The deployment landed: tell the extension (it verifies walletOf on
+        // the registry, then raises the plugin tab), then kill this tab
+        // (colleague ruling, Dec 20). The extension's injected provider is
+        // our channel: the method is its own, not a dapp call.
+        try {
+          if (window.ethereum?.request) {
+            await window.ethereum.request({
+              method: "succession_deploymentIncluded",
+              params: [CURRENT.params.firstSigner],
+            });
+          }
+        } catch (e) {
+          status(`Deployed, but the extension did not answer (${e?.message || e}). ` +
+                 "Return to the Succession extension tab.", "err");
+          return; // no close: the human still needs the hint
+        }
+        window.close();
       } else {
         status(`Transaction reverted: ${txHash}`, "err");
         $("sign").disabled = false; $("cancel2").disabled = false;
