@@ -35,6 +35,11 @@
   <div class="btns">
     <button id="connect">Connect wallet</button>
   </div>
+  <div id="picker" class="hidden">
+    <p>Several wallets are available. Choose the one that should pay and sign
+       the deployment:</p>
+    <div id="pickerList" class="btns"></div>
+  </div>
 </div>
 
 <div id="connected" class="hidden">
@@ -135,14 +140,43 @@ function discover6963() {
   });
 }
 
+// One round of EIP-6963 -> the wallets a user can pick from. The Succession
+// extension's own provider is in this list too (it announces like any wallet)
+// — it must never be chosen as the COURIER: it cannot pay fees and its
+// eth_requestAccounts is the wallet-of-record gate, not a funded account.
+function courierCandidates(announced) {
+  const list = announced.filter((d) => d.info?.rdns !== "io.pqsidecar.succession");
+  // Wallets that do not announce via EIP-6963 (older/other) surface through
+  // the legacy window.ethereum slot. If nobody announced, offer that one.
+  if (list.length === 0 && typeof window.ethereum !== "undefined")
+    list.push({ info: { name: "Browser wallet (window.ethereum)", rdns: "" }, provider: window.ethereum });
+  return list;
+}
+
+function chooseWallet(candidates) {
+  return new Promise((resolve) => {
+    const box = $("pickerList");
+    box.innerHTML = "";
+    for (const d of candidates) {
+      const b = document.createElement("button");
+      b.textContent = d.info.name;
+      b.onclick = () => { $("picker").classList.add("hidden"); resolve(d); };
+      box.appendChild(b);
+    }
+    $("picker").classList.remove("hidden");
+  });
+}
+
 async function connectWallet() {
-  // EIP-6963 first (multi-wallet aware); fall back to window.ethereum.
   const announced = await discover6963();
-  if (announced.length === 0 && typeof window.ethereum === "undefined") {
+  const candidates = courierCandidates(announced);
+  if (candidates.length === 0) {
     status("No wallet found. Install MetaMask or Rabby, then reload this page.", "err");
     return null;
   }
-  provider = announced[0]?.provider || window.ethereum;
+  // More than one: the user chooses (never pick for them). One: use it.
+  const chosen = candidates.length === 1 ? candidates[0] : await chooseWallet(candidates);
+  provider = chosen.provider;
   const accounts = await provider.request({ method: "eth_requestAccounts" });
   if (!accounts?.length) throw new Error("no accounts returned");
   return accounts[0];
