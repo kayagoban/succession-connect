@@ -249,15 +249,20 @@ function paintRows(p) {
         $("done").classList.remove("hidden");
         // The deployment landed: tell the extension (it verifies walletOf on
         // the registry, then raises the plugin tab), then kill this tab
-        // (colleague ruling, Dec 20). The extension's injected provider is
-        // our channel: the method is its own, not a dapp call.
+        // (colleague ruling, Dec 20). The channel is the EXTENSION'S OWN
+        // EIP-6963 provider (rdns io.pqsidecar.succession) — NOT
+        // window.ethereum: the legacy slot belongs to Rabby/MetaMask (live
+        // tuition, Dec 20: Rabby answered "method ... doesn't has
+        // corresponding handler"), and NOT the `provider` variable: that is
+        // the COURIER (the wallet which signed).
         try {
-          if (window.ethereum?.request) {
-            await window.ethereum.request({
-              method: "succession_deploymentIncluded",
-              params: [CURRENT.params.firstSigner],
-            });
-          }
+          const announced = await discover6963();
+          const succ = announced.find((d) => d.info?.rdns === "io.pqsidecar.succession");
+          if (!succ?.provider?.request) throw new Error("Succession extension not found (no EIP-6963 announcement)");
+          await succ.provider.request({
+            method: "succession_deploymentIncluded",
+            params: [CURRENT.params.firstSigner],
+          });
         } catch (e) {
           status(`Deployed, but the extension did not answer (${e?.message || e}). ` +
                  "Return to the Succession extension tab.", "err");
