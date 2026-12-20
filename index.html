@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Succession Wallet — Connect &amp; Deploy</title>
+<style>
+  body { background:#161221; color:#eee; font-family:ui-sans-serif,system-ui,sans-serif;
+         max-width:640px; margin:0 auto; padding:24px; line-height:1.5; }
+  h1 { color:#6d4aff; font-size:22px; }
+  .row { display:flex; justify-content:space-between; padding:6px 0;
+         border-bottom:1px solid #2a2440; gap:12px; }
+  .row span:first-child { color:#aaa; }
+  .row .v { text-align:right; word-break:break-all; font-family:ui-monospace,monospace; font-size:13px; }
+  .btns { display:flex; gap:10px; margin-top:20px; }
+  button { background:#6d4aff; color:#fff; border:0; border-radius:6px;
+           padding:10px 18px; font-size:15px; cursor:pointer; flex:1; }
+  button:disabled { background:#333; color:#888; cursor:not-allowed; }
+  button.secondary { background:#333; color:#ccc; }
+  #status { margin-top:14px; color:#aaa; min-height:1.4em; }
+  #status.ok { color:#2ecc71; }
+  #status.err { color:#e67e22; }
+  .hidden { display:none; }
+  a { color:#6d4aff; }
+</style>
+</head>
+<body>
+<h1>Succession Wallet — Connect &amp; Deploy</h1>
+<p id="handoff">Reading the deployment parameters…</p>
+
+<div id="params" class="hidden">
+  <p>The Succession extension prepared a deployment for your wallet.
+     Verify these values — they will be submitted exactly as shown.</p>
+  <div id="rows"></div>
+  <div class="btns">
+    <button id="connect">Connect wallet</button>
+  </div>
+</div>
+
+<div id="connected" class="hidden">
+  <div class="row"><span>connected courier</span><span class="v" id="courier"></span></div>
+  <div class="btns">
+    <button id="sign">Sign &amp; deploy</button>
+    <button id="cancel2" class="secondary">Cancel</button>
+  </div>
+</div>
+
+<div id="done" class="hidden">
+  <h1>Wallet deployed</h1>
+  <div class="row"><span>wallet</span><span class="v" id="walletAddr"></span></div>
+  <div class="row"><span>tx</span><span class="v" id="txLink"></span></div>
+  <p>Return to the Succession extension tab — it will find the wallet on-chain
+     and take you to your balance.</p>
+</div>
+
+<div id="status"></div>
+
+<script>
+"use strict";
+// The connect-and-deploy dapp page (colleague ruling, Dec 20): MetaMask/Rabby
+// cannot talk to chrome-extension:// pages, so the SIGN MOMENT lives here —
+// on a web page, where the injected provider exists. The extension hands over
+// the deployment package via URL params (public values only — the mnemonic
+// never rides; it died in the extension's session after the mine).
+//
+// Local development: serve this directory over http://127.0.0.1 (any static
+// server). Production home: GitHub Pages.
+
+const SEPOLIA = { chainId: "0xaa36a7", chainIdDec: 11155111,
+  chainName: "Sepolia",
+  rpcUrls: ["https://rpc.sepolia.org"],
+  nativeCurrency: { name: "Sepolia ETH", symbol: "SEP", decimals: 18 },
+};
+
+const $ = (id) => document.getElementById(id);
+const status = (msg, cls) => { const s = $("status"); s.textContent = msg; s.className = cls || ""; };
+
+// -- 1. read the handoff --------------------------------------------------
+function readParams() {
+  const q = new URLSearchParams(location.search);
+  const need = ["registry", "chainId", "firstSigner", "stipend", "validityWindow",
+                "scheduleWidth", "scheduleRoot", "maxHeightAhead", "amountEth"];
+  const p = {};
+  for (const k of need) {
+    const v = q.get(k);
+    if (!v) return { error: `missing parameter: ${k}` };
+    p[k] = v;
+  }
+  // shape checks: refuse malformed handoffs loudly, never guess
+  if (!/^0x[0-9a-fA-F]{40}$/.test(p.registry)) return { error: "bad registry address" };
+  if (!/^0x[0-9a-fA-F]{40}$/.test(p.firstSigner)) return { error: "bad firstSigner address" };
+  if (!/^0x[0-9a-fA-F]{64}$/.test(p.scheduleRoot)) return { error: "bad scheduleRoot" };
+  if (Number(p.chainId) !== SEPOLIA.chainIdDec) return { error: `unsupported chain ${p.chainId} — this page deploys to Sepolia` };
+  for (const k of ["stipend", "validityWindow", "scheduleWidth", "maxHeightAhead"])
+    if (!/^\d+$/.test(p[k])) return { error: `bad ${k}` };
+  if (!(parseFloat(p.amountEth) > 0)) return { error: "bad amountEth" };
+  return { p };
+}
+
+const CREATE_WALLET_SELECTOR = "0x68bf0502"; // keccak(createWallet(address,uint256,uint64,uint256,bytes32,uint64))[:4]
+
+// Minimal ABI encoder — this page stays dependency-free. Selector + 6 words:
+// addresses left-padded into a word, bytes32 verbatim, numbers padded.
+function encodeCreateWallet(p) {
+  const word = (v) => {
+    // bytes32 values arrive 0x-prefixed — strip before padding (the Rabby
+    // repro: the raw "0x" rode inside the word and corrupted the calldata)
+    let h = typeof v === "bigint" ? v.toString(16) : typeof v === "number" ? v.toString(16) : String(v);
+    return h.replace(/^0x/, "").padStart(64, "0");
+  };
+  const addrWord = (a) => a.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+  return CREATE_WALLET_SELECTOR +
+    addrWord(p.firstSigner) +
+    word(BigInt(p.stipend)) +
+    word(Number(p.validityWindow)) +
+    word(BigInt(p.scheduleWidth)) +
+    word(p.scheduleRoot) +
+    word(Number(p.maxHeightAhead));
+}
+
+// -- 2. the wallet discovery (EIP-6963 round — the same probe the extension ran) --
+let provider = null; // the EIP-1193 provider once connected
+
+function discover6963() {
+  return new Promise((resolve) => {
+    const found = [];
+    window.addEventListener("eip6963:announceProvider", (e) => {
+      if (e.detail?.info && e.detail?.provider) found.push(e.detail);
+    });
+    window.dispatchEvent(new Event("eip6963:requestProvider"));
+    setTimeout(() => resolve(found), 600);
+  });
+}
+
+async function connectWallet() {
+  // EIP-6963 first (multi-wallet aware); fall back to window.ethereum.
+  const announced = await discover6963();
+  if (announced.length === 0 && typeof window.ethereum === "undefined") {
+    status("No wallet found. Install MetaMask or Rabby, then reload this page.", "err");
+    return null;
+  }
+  provider = announced[0]?.provider || window.ethereum;
+  const accounts = await provider.request({ method: "eth_requestAccounts" });
+  if (!accounts?.length) throw new Error("no accounts returned");
+  return accounts[0];
+}
+
+async function assertSepolia() {
+  const cid = await provider.request({ method: "eth_chainId" });
+  if (cid === SEPOLIA.chainId) return;
+  status("Asking the wallet to switch to Sepolia…");
+  try {
+    await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: SEPOLIA.chainId }] });
+  } catch (e) {
+    // 4902 = unrecognized chain: add it
+    if (e?.code === 4902) {
+      await provider.request({ method: "wallet_addEthereumChain", params: [SEPOLIA] });
+    } else throw e;
+  }
+}
+
+// -- 3. the deployment act ------------------------------------------------
+async function deploy(courier) {
+  const p = CURRENT.params;
+  const data = encodeCreateWallet(p);
+  const valueHex = "0x" + (BigInt(Math.round(parseFloat(p.amountEth) * 1e18))).toString(16);
+  status("Confirm in your wallet…");
+  const txHash = await provider.request({
+    method: "eth_sendTransaction",
+    params: [{ from: courier, to: p.registry, value: valueHex, data }],
+  });
+  return txHash;
+}
+
+async function waitForIncluded(txHash) {
+  status("Waiting for inclusion…");
+  // The user's wallet supplies its own RPC; poll through the provider.
+  for (;;) {
+    const r = await provider.request({ method: "eth_getTransactionReceipt", params: [txHash] });
+    if (r) return r;
+    await new Promise((res) => setTimeout(res, 4000));
+  }
+}
+
+// -- 4. wiring ------------------------------------------------------------
+let CURRENT = null;
+
+function paintRows(p) {
+  const row = ([k, v]) => `<div class="row"><span>${k}</span><span class="v">${v}</span></div>`;
+  $("rows").innerHTML = [
+    ["target", `SuccessionRegistry (${p.registry})`],
+    ["call", "createWallet()"],
+    ["firstSigner", p.firstSigner],
+    ["funding (msg.value)", `${p.amountEth} ETH`],
+    ["stipend", `${(Number(p.stipend) / 1e18).toFixed(4)} ETH`],
+    ["validityWindow", `${p.validityWindow} blocks`],
+    ["scheduleWidth", p.scheduleWidth],
+    ["scheduleRoot", p.scheduleRoot],
+    ["maxHeightAhead", `${p.maxHeightAhead} blocks`],
+    ["chain", "Sepolia"],
+  ].map(row).join("");
+}
+
+(async () => {
+  const { p, error } = readParams();
+  if (error) {
+    status(error, "err");
+    $("handoff").textContent = "The deployment handoff is incomplete.";
+    return;
+  }
+  CURRENT = { params: p };
+  $("handoff").textContent = "Deployment parameters received from the extension:";
+  paintRows(p);
+  $("params").classList.remove("hidden");
+
+  $("connect").onclick = async () => {
+    $("connect").disabled = true;
+    try {
+      const courier = await connectWallet();
+      if (!courier) return; // status already explains
+      await assertSepolia();
+      $("courier").textContent = courier;
+      $("params").classList.add("hidden");
+      $("connected").classList.remove("hidden");
+      status(`Connected: ${courier}`, "ok");
+    } catch (e) {
+      status(`Connect failed: ${e?.message || e}`, "err");
+      $("connect").disabled = false;
+    }
+  };
+
+  $("sign").onclick = async () => {
+    $("sign").disabled = true; $("cancel2").disabled = true;
+    try {
+      const courier = $("courier").textContent;
+      const txHash = await deploy(courier);
+      status(`Broadcast: ${txHash}`, "ok");
+      const r = await waitForIncluded(txHash);
+      if (r.status === "0x1") {
+        $("txLink").textContent = txHash;
+        $("connected").classList.add("hidden");
+        $("done").classList.remove("hidden");
+      } else {
+        status(`Transaction reverted: ${txHash}`, "err");
+        $("sign").disabled = false; $("cancel2").disabled = false;
+      }
+    } catch (e) {
+      status(`Deployment failed: ${e?.message || e} — nothing was changed; you can try again.`, "err");
+      $("sign").disabled = false; $("cancel2").disabled = false;
+    }
+  };
+})();
+</script>
+</body>
+</html>
