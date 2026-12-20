@@ -68,7 +68,10 @@
 
 const SEPOLIA = { chainId: "0xaa36a7", chainIdDec: 11155111,
   chainName: "Sepolia",
-  rpcUrls: ["https://rpc.sepolia.org"],
+  // rpc.sepolia.org is DEAD (404 on POST, witnessed live Dec 20 — Rabby
+  // showed "RPC invalid" on the add-chain approval). The user's own node
+  // is the RPC the extension trusts; the chain definition advertises it.
+  rpcUrls: ["http://192.168.1.151:8546"],
   nativeCurrency: { name: "Sepolia ETH", symbol: "SEP", decimals: 18 },
 };
 
