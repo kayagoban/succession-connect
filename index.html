@@ -44,6 +44,9 @@
 
 <div id="connected" class="hidden">
   <div class="row"><span>connected courier</span><span class="v" id="courier"></span></div>
+  <div class="row"><span>funding (msg.value)</span><span class="v"><input id="fundAmt"
+    value="0.2" inputmode="decimal"
+    style="width:110px;background:#222;color:#eee;border:1px solid #444;border-radius:4px;padding:4px;font-family:ui-monospace,monospace;"> ETH</span></div>
   <div class="btns">
     <button id="sign">Sign &amp; deploy</button>
     <button id="cancel2" class="secondary">Cancel</button>
@@ -87,7 +90,7 @@ const status = (msg, cls) => { const s = $("status"); s.textContent = msg; s.cla
 function readParams() {
   const q = new URLSearchParams(location.search);
   const need = ["registry", "chainId", "firstSigner", "stipend", "validityWindow",
-                "scheduleWidth", "scheduleRoot", "maxHeightAhead", "amountEth"];
+                "scheduleWidth", "scheduleRoot", "maxHeightAhead"];
   const p = {};
   for (const k of need) {
     const v = q.get(k);
@@ -101,7 +104,10 @@ function readParams() {
   if (Number(p.chainId) !== SEPOLIA.chainIdDec) return { error: `unsupported chain ${p.chainId} — this page deploys to Sepolia` };
   for (const k of ["stipend", "validityWindow", "scheduleWidth", "maxHeightAhead"])
     if (!/^\d+$/.test(p[k])) return { error: `bad ${k}` };
-  if (!(parseFloat(p.amountEth) > 0)) return { error: "bad amountEth" };
+  // THE FUNDING IS COLLECTED HERE (colleague order, Dec 21): the extension
+  // no longer sends an amount — this page names it, the user types it,
+  // and Sign & deploy reads the field. The handoff's old amountEth param
+  // is ignored if present.
   return { p };
 }
 
@@ -201,11 +207,24 @@ async function assertSepolia() {
 }
 
 // -- 3. the deployment act ------------------------------------------------
+// The funding amount comes from the page's own field (colleague order,
+// Dec 21). Sign & deploy reads it at click: shape-checked loudly, never
+// guessed, and handed to the transaction as msg.value.
+function readFundingEth() {
+  const raw = ($("fundAmt")?.value || "").trim();
+  const n = Number(raw);
+  if (!raw || !Number.isFinite(n) || n <= 0) {
+    throw new Error("funding amount must be a positive number of ETH");
+  }
+  return raw;
+}
+
 async function deploy(courier) {
   const p = CURRENT.params;
+  const amountEth = readFundingEth();
   const data = encodeCreateWallet(p);
-  const valueHex = "0x" + (BigInt(Math.round(parseFloat(p.amountEth) * 1e18))).toString(16);
-  status("Confirm in your wallet…");
+  const valueHex = "0x" + (BigInt(Math.round(parseFloat(amountEth) * 1e18))).toString(16);
+  status(`Confirm in your wallet… (funding ${amountEth} ETH)`);
   const txHash = await provider.request({
     method: "eth_sendTransaction",
     params: [{ from: courier, to: p.registry, value: valueHex, data }],
@@ -232,7 +251,6 @@ function paintRows(p) {
     ["target", `SuccessionRegistry (${p.registry})`],
     ["call", "createWallet()"],
     ["firstSigner", p.firstSigner],
-    ["funding (msg.value)", `${p.amountEth} ETH`],
     ["stipend", `${(Number(p.stipend) / 1e18).toFixed(4)} ETH`],
     ["validityWindow", `${p.validityWindow} blocks`],
     ["scheduleWidth", p.scheduleWidth],
