@@ -277,6 +277,7 @@ function paintRows(p) {
   }
 
   paintRows(p);
+  CURRENT = { params: p };
   $("params").classList.remove("hidden");
   // NOTE: the watermark stays EMPTY until a wallet connects — the chain's
   // name must come from the chain (eth_chainId through the courier's
