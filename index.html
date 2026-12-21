@@ -43,24 +43,21 @@
   <p>The Succession extension prepared a deployment for your wallet.
      Verify these values — they will be submitted exactly as shown.</p>
   <div id="rows"></div>
-  <div class="btns">
-    <button id="connect">Connect wallet</button>
-  </div>
   <div id="picker" class="hidden">
     <p>Several wallets are available. Choose the one that should pay and sign
        the deployment:</p>
     <div id="pickerList" class="btns"></div>
   </div>
-</div>
-
-<div id="connected" class="hidden">
-  <div class="row"><span>connected courier</span><span class="v" id="courier"></span></div>
   <div class="row"><span>funding (msg.value)</span><span class="v"><input id="fundAmt"
     value="0.2" inputmode="decimal"
     style="width:110px;background:#222;color:#eee;border:1px solid #444;border-radius:4px;padding:4px;font-family:ui-monospace,monospace;"> ETH</span></div>
   <div class="btns">
-    <button id="sign">Sign &amp; deploy</button>
-    <button id="cancel2" class="secondary">Cancel</button>
+    <button id="connect">Connect wallet</button>
+  </div>
+  <div class="row hidden" id="courierRow"><span>connected courier</span><span class="v" id="courier"></span></div>
+  <div class="btns">
+    <button id="sign" disabled>Sign &amp; deploy</button>
+    <button id="cancel2" class="secondary" disabled>Cancel</button>
   </div>
 </div>
 
@@ -300,8 +297,16 @@ function paintRows(p) {
         $("watermarkText").textContent = names[cid] || `CHAIN ${cid}`;
       } catch (e) { /* watermark stays empty rather than lying */ }
       $("courier").textContent = courier;
-      $("params").classList.add("hidden");
-      $("connected").classList.remove("hidden");
+      // THE BUTTON STAYS (colleague order, Dec 21): Connect wallet turns
+      // green "Connected" in place; the courier row appears beneath it and
+      // Sign & deploy wakes up (it was present all along, disabled).
+      const cb = $("connect");
+      cb.textContent = "Connected";
+      cb.style.background = "#2ecc71";
+      cb.disabled = true;
+      $("courierRow").classList.remove("hidden");
+      $("sign").disabled = false;
+      $("cancel2").disabled = false;
       status(`Connected: ${courier}`, "ok");
     } catch (e) {
       status(`Connect failed: ${e?.message || e}`, "err");
@@ -318,7 +323,7 @@ function paintRows(p) {
       const r = await waitForIncluded(txHash);
       if (r.status === "0x1") {
         $("txLink").textContent = txHash;
-        $("connected").classList.add("hidden");
+        $("params").classList.add("hidden");
         $("done").classList.remove("hidden");
         // The deployment landed: tell the extension (it verifies walletOf on
         // the registry, then raises the plugin tab), then kill this tab
