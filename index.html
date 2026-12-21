@@ -278,13 +278,13 @@ function paintRows(p) {
     $("handoff").textContent = "The deployment handoff is incomplete.";
     return;
   }
-  CURRENT = { params: p };
-  // The watermark names the chain this page speaks (SEPOLIA.chainName);
-  // re-derived from the wallet's eth_chainId once connected.
-  $("watermarkText").textContent = SEPOLIA.chainName;
-  $("handoff").textContent = "Deployment parameters received from the extension:";
+
   paintRows(p);
   $("params").classList.remove("hidden");
+  // NOTE: the watermark stays EMPTY until a wallet connects — the chain's
+  // name must come from the chain (eth_chainId through the courier's
+  // provider), never from the page's own SEPOLIA constant (colleague
+  // ruling, Dec 21).
 
   $("connect").onclick = async () => {
     $("connect").disabled = true;
@@ -292,6 +292,13 @@ function paintRows(p) {
       const courier = await connectWallet();
       if (!courier) return; // status already explains
       await assertSepolia();
+      // Watermark names the chain from the chain itself: eth_chainId via
+      // the courier's provider (the chain answers; the page never assumes).
+      try {
+        const cid = Number(await provider.request({ method: "eth_chainId" }));
+        const names = { 1: "MAINNET", 11155111: "SEPOLIA", 31337: "LOCALNET" };
+        $("watermarkText").textContent = names[cid] || `CHAIN ${cid}`;
+      } catch (e) { /* watermark stays empty rather than lying */ }
       $("courier").textContent = courier;
       $("params").classList.add("hidden");
       $("connected").classList.remove("hidden");
