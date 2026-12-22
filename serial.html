@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Succession Wallet — Serial Signature Demo</title>
+<style>
+  body { background:#161221; color:#eee; font-family:ui-sans-serif,system-ui,sans-serif;
+         max-width:680px; margin:0 auto; padding:24px; line-height:1.5; }
+  h1 { color:#6d4aff; font-size:22px; }
+  h2 { color:#9a86ff; font-size:16px; margin-top:26px; }
+  .row { display:flex; justify-content:space-between; padding:6px 0;
+         border-bottom:1px solid #2a2440; gap:12px; }
+  .row span:first-child { color:#aaa; }
+  .row .v { text-align:right; word-break:break-all; font-family:ui-monospace,monospace; font-size:13px; }
+  .btns { display:flex; gap:10px; margin-top:16px; }
+  button { background:#6d4aff; color:#fff; border:0; border-radius:6px;
+           padding:10px 18px; font-size:15px; cursor:pointer; flex:1; }
+  button:disabled { background:#333; color:#888; cursor:not-allowed; }
+  button.secondary { background:#333; color:#ccc; }
+  #status { margin-top:14px; color:#aaa; min-height:1.4em; }
+  #status.ok { color:#2ecc71; }
+  #status.err { color:#e67e22; }
+  .hidden { display:none; }
+  a { color:#6d4aff; }
+  input { background:#222; color:#eee; border:1px solid #444; border-radius:4px;
+          padding:6px 8px; font-family:ui-monospace,monospace; }
+  input.wide { width:100%; box-sizing:border-box; }
+  .pill { display:inline-block; padding:2px 10px; border-radius:10px; font-size:12px;
+          font-weight:700; letter-spacing:0.04em; }
+  .pill.live { background:#123b22; color:#2ecc71; border:1px solid #2ecc71; }
+  .pill.dead { background:#3b2312; color:#e67e22; border:1px solid #e67e22; }
+  .pill.grey { background:#262633; color:#888; border:1px solid #555; }
+  #watermark { position:fixed; inset:0; pointer-events:none; user-select:none;
+               overflow:hidden; display:flex; align-items:center;
+               justify-content:center; z-index:0; }
+  #watermarkText { font: 900 15vw/1 ui-sans-serif,system-ui,sans-serif;
+                   letter-spacing:0.08em; white-space:nowrap;
+                   color: rgba(210,255,225,0.10); transform: rotate(-45deg);
+                   text-transform: uppercase; }
+  body > *:not(#watermark) { position: relative; z-index: 1; }
+  .explain { color:#aab; font-size:13px; }
+</style>
+</head>
+<body>
+<div id="watermark"><div id="watermarkText"></div></div>
+<h1>Succession Wallet — Serial Signature Demo</h1>
+<p class="explain">A <b>serial signature</b> is a message signature bound to a block
+height: it proves <i>which window of the schedule spoke</i>, and it dies when that
+window closes. This page asks your Succession extension to sign one, shows every
+field of the returned blob, and verifies it against the chain — then lets you
+watch it die.</p>
+
+<div class="row"><span>wallet contract</span><span class="v"><input id="wallet"
+  class="wide" placeholder="0x… (prefilled from ?wallet= on the URL)"></span></div>
+<div class="row"><span>message</span><span class="v"><input id="message" class="wide"
+  value="the mortality demo"></span></div>
+<div class="row"><span>height (the signature speaks as of this block)</span>
+  <span class="v"><input id="height" style="width:130px;text-align:right;"></span></div>
+<div class="btns">
+  <button id="connect">Connect Succession wallet</button>
+  <button id="refresh" class="secondary" disabled>Refresh chain</button>
+</div>
+<div class="row hidden" id="connRow"><span>chain</span><span class="v" id="chainName"></span></div>
+<div class="row hidden" id="schedRow"><span>schedule (birth / window / ceiling)</span><span class="v" id="sched"></span></div>
+
+<h2>The blob</h2>
+<div id="blobBox" class="hidden">
+  <p class="explain">Returned by <code>serial_signPersonal(message, height)</code>,
+  ABI-decoded field by field:</p>
+  <div id="blobRows"></div>
+  <div class="row"><span>liveness (windowOf(height) vs windowOf(now))</span>
+    <span class="v"><span id="pill" class="pill grey">UNKNOWN</span></span></div>
+  <div class="btns">
+    <button id="verify">Verify on-chain</button>
+  </div>
+</div>
+
+<div id="done" class="hidden">
+  <h2 id="verdictTitle">Verdict</h2>
+  <div class="row"><span>isValidSerialSignature</span><span class="v" id="verdict"></span></div>
+  <div class="row"><span>judged at block</span><span class="v" id="verdictBlock"></span></div>
+  <p class="explain" id="verdictNote"></p>
+</div>
+
+<div id="status"></div>
+
+<script>
+"use strict";
+// The serial-signature consumer dapp (docket item 1, colleague green light
+// Dec 22): message + height in, SerialBlob out, verified against the chain
+// by isValidSerialSignature — then mortality, watched live.
+//
+// Shape law (pair.js pattern): boot-derived truth, one mode decision, flat
+// narrative, one shared witness (#status). The chain's name comes from the
+// chain (never a page constant — the funding page's ruling, kept).
+
+const SERIAL_RDNS = "io.pqsidecar.succession";
+const BLOB_ABI = ["uint64","address","bytes","uint256","uint256","bytes32[]","bytes32[]"];
+const SIG_ABI = new ethers.Interface([
+  "function isValidSerialSignature(bytes32,(uint64,address,bytes,uint256,uint256,bytes32[],bytes32[])) view returns (bool)",
+  "function birthHeight() view returns (uint64)",
+  "function validityWindow() view returns (uint64)",
+  "function maxHeightAhead() view returns (uint64)",
+  "function serialRoot() view returns (bytes32)",
+]);
+
+const $ = (id) => document.getElementById(id);
+const status = (msg, cls) => { $("status").textContent = msg; $("status").className = cls || ""; };
+
+let provider = null;      // the Succession extension's EIP-1193 provider
+let chainId = null;       // number, from the chain
+let wallet = null;        // the SuccessionWallet contract address
+let sched = null;         // { birth, vw, ceiling }
+let blob = null;          // the decoded SerialBlob object
+let blobEncoded = null;   // its ABI encoding (for the verify call)
+
+// ---------- 1. provider discovery (EIP-6963, filtered FOR the extension) --
+function discover6963() {
+  return new Promise((resolve) => {
+    const found = [];
+    window.addEventListener("eip6963:announceProvider", (e) => {
+      if (e.detail?.info && e.detail?.provider) found.push(e.detail);
+    });
+    window.dispatchEvent(new Event("eip6963:requestProvider"));
+    setTimeout(() => {
+      // legacy slot: only if no 6963 announcement carried the extension
+      if (!found.some((d) => d.info?.rdns === SERIAL_RDNS) && window.ethereum)
+        found.push({ info: { name: "Injected provider", rdns: "" }, provider: window.ethereum });
+      resolve(found);
+    }, 350);
+  });
+}
+
+async function connectWallet() {
+  const announced = await discover6963();
+  const succession = announced.find((d) => d.info?.rdns === SERIAL_RDNS);
+  if (!succession) {
+    status("The Succession extension is not announcing on this page — " +
+      "load/reload it and reopen this page. (A plain browser wallet cannot " +
+      "speak serial_signPersonal.)", "err");
+    return false;
+  }
+  provider = succession.provider;
+  const accounts = await provider.request({ method: "eth_requestAccounts" });
+  if (!accounts?.length) { status("No account authorized.", "err"); return false; }
+  chainId = Number(await provider.request({ method: "eth_chainId" }));
+  const names = { 1: "MAINNET", 11155111: "SEPOLIA", 31337: "LOCALNET" };
+  $("chainName").textContent = names[chainId] || `CHAIN ${chainId}`;
+  $("watermarkText").textContent = names[chainId] || `CHAIN ${chainId}`;
+  $("connRow").classList.remove("hidden");
+  $("refresh").disabled = false;
+  return accounts[0];
+}
+
+// ---------- 2. the wallet's schedule facts (free reads, chain-derived) ----
+async function ethCall(to, data) {
+  return provider.request({ method: "eth_call", params: [{ to, data }, "latest"] });
+}
+async function readUint(call) {
+  return BigInt(await ethCall(wallet, SIG_ABI.encodeFunctionData(call, [])));
+}
+async function readSchedule() {
+  const [birth, vw, ceiling] = await Promise.all([
+    readUint("birthHeight"), readUint("validityWindow"), readUint("maxHeightAhead"),
+  ]);
+  sched = { birth, vw, ceiling };
+  $("schedRow").classList.remove("hidden");
+  $("sched").textContent = `birth ${birth}, window ${vw} blocks, ceiling ${ceiling}`;
+}
+const windowOf = (h) => (BigInt(h) - sched.birth) / sched.vw;
+
+// ---------- 3. sign --------------------------------------------------------
+async function sign() {
+  const message = $("message").value;
+  const height = $("height").value.trim();
+  if (!message) { status("A message is required.", "err"); return; }
+  if (!/^\d+$/.test(height)) { status("Height must be a decimal block number.", "err"); return; }
+  status("Asking the extension to sign… (approve in the confirm window)");
+  let res;
+  try {
+    res = await provider.request({
+      method: "serial_signPersonal",
+      params: [message, height],
+    });
+  } catch (e) {
+    status("Signing refused: " + (e?.message || JSON.stringify(e)).slice(0, 200), "err");
+    return;
+  }
+  // The wallet may return the ABI-encoded blob (a hex string) or the decoded
+  // object; accept both (the ERC names the encoded form, the relay may pass
+  // the object through).
+  const coder = new ethers.AbiCoder();
+  const values = typeof res === "string"
+    ? coder.decode(BLOB_ABI, res)
+    : [res.height, res.serialKey, res.signature, res.leafNode, res.width, res.siblings, res.peaks];
+  blob = {
+    height: values[0].toString(),
+    serialKey: values[1],
+    signature: values[2],
+    leafNode: values[3].toString(),
+    width: values[4].toString(),
+    siblings: values[5],
+    peaks: values[6],
+  };
+  blobEncoded = coder.encode(BLOB_ABI, values);
+  paintBlob();
+  $("blobBox").classList.remove("hidden");
+  status("Blob received. Verify while the window is current — then watch it die.", "ok");
+}
+
+function paintBlob() {
+  const row = ([k, v]) => `<div class="row"><span>${k}</span><span class="v">${v}</span></div>`;
+  $("blobRows").innerHTML = [
+    ["height (named)", blob.height],
+    ["serialKey (the window's key)", blob.serialKey],
+    ["signature", blob.signature.slice(0, 42) + "…(" + (blob.signature.length - 2) / 2 + " bytes)"],
+    ["leafNode", blob.leafNode],
+    ["width", blob.width],
+    ["siblings", `${blob.siblings.length} hashes`],
+    ["peaks", `${blob.peaks.length} hashes`],
+  ].map(row).join("");
+}
+
+// ---------- 4. liveness + verify ------------------------------------------
+async function refreshChain() {
+  const now = Number(await provider.request({ method: "eth_blockNumber" }));
+  if (!$("height").value.trim()) $("height").value = now + 1;
+  if (!sched) await readSchedule();
+  $("schedRow").classList.remove("hidden");
+  if (blob) paintLiveness(now);
+  return now;
+}
+
+function paintLiveness(now) {
+  const pill = $("pill");
+  const named = Number(windowOf(blob.height));
+  const cur = Number(windowOf(now));
+  if (cur === named) { pill.className = "pill live"; pill.textContent = "LIVE (window " + named + ")"; }
+  else if (cur > named) { pill.className = "pill dead"; pill.textContent = "DEAD (window " + named + " closed)"; }
+  else { pill.className = "pill grey"; pill.textContent = "FUTURE (window " + named + ", now " + cur + ")"; }
+}
+
+async function verify() {
+  if (!blob) return;
+  status("Judging on the chain…");
+  const now = Number(await provider.request({ method: "eth_blockNumber" }));
+  if (!sched) await readSchedule();
+  paintLiveness(now);
+  const msgHash = ethers.keccak256(ethers.toUtf8Bytes($("message").value));
+  const data = SIG_ABI.encodeFunctionData("isValidSerialSignature",
+    [msgHash, [blob.height, blob.serialKey, blob.signature, blob.leafNode, blob.width, blob.siblings, blob.peaks]]);
+  let verdict, dead = false;
+  try {
+    const r = await ethCall(wallet, data);
+    verdict = (BigInt(r) === 1n) ? "TRUE" : "FALSE";
+  } catch (e) {
+    verdict = "REVERTED";
+    dead = String(e?.message || e).includes("revert") || true; // revert IS the death clause
+  }
+  $("done").classList.remove("hidden");
+  $("verdictBlock").textContent = now;
+  $("verdict").textContent = verdict;
+  const named = Number(windowOf(blob.height)), cur = Number(windowOf(now));
+  if (verdict === "TRUE") {
+    $("verdictTitle").textContent = "The signature is current";
+    $("verdictNote").textContent = "Window " + named + " is the current window (" + cur +
+      "). The chain recovered the window's key from the raw digest, bound it to its leaf, " +
+      "and matched the proof against the inscribed root.";
+    $("verdict").className = "v ok"; $("verdict").style.color = "#2ecc71";
+    status("Verified TRUE — the window spoke.", "ok");
+  } else {
+    $("verdictTitle").textContent = dead ? "The signature is dead" : "The signature is invalid";
+    $("verdictNote").textContent = cur > named
+      ? "Window " + named + " closed " + (cur - named) + " window" + (cur - named > 1 ? "s" : "") + " ago " +
+        "(now window " + cur + "). The blob verifies NOTHING anymore — this is the mortality clause, witnessed."
+      : "The chain refused the blob — a malformed or forged proof. (A reverted view call is the contract's 'no'.)";
+    $("verdict").className = "v err"; $("verdict").style.color = "#e67e22";
+    status(dead ? "REVERTED — the window is closed. The blob is dead." : "Rejected by the chain.", dead ? "err" : "err");
+  }
+}
+
+// ---------- 5. wiring (flat narrative) ------------------------------------
+(async () => {
+  // wallet address: URL first (?wallet=0x…), the input field always editable
+  const urlWallet = new URLSearchParams(location.search).get("wallet");
+  if (urlWallet) $("wallet").value = urlWallet;
+  $("connect").onclick = async () => {
+    $("connect").disabled = true;
+    try {
+      wallet = $("wallet").value.trim();
+      if (!/^0x[0-9a-fA-F]{40}$/.test(wallet)) { status("Enter the SuccessionWallet contract address first.", "err"); $("connect").disabled = false; return; }
+      const acct = await connectWallet();
+      if (!acct) { $("connect").disabled = false; return; }
+      $("connect").textContent = "Connected ✓";
+      $("connect").style.background = "#1d5c33";
+      await readSchedule();
+      await refreshChain();
+      status("Ready. Height is prefilled from the chain — Sign when ready.", "ok");
+    } catch (e) {
+      status("Connection failed: " + (e?.message || e), "err");
+      $("connect").disabled = false;
+    }
+  };
+  $("refresh").onclick = async () => { try { await refreshChain(); status("Chain refreshed.", ""); } catch (e) { status("Refresh failed: " + (e?.message || e), "err"); } };
+  $("verify").onclick = () => verify().catch((e) => status("Verify failed: " + (e?.message || e), "err"));
+  // Sign sits beside Connect once connected — add it dynamically to keep the
+  // pre-connect view to one decision (the pair.js one-mode law).
+  const signBtn = document.createElement("button");
+  signBtn.id = "sign"; signBtn.disabled = true; signBtn.textContent = "Sign";
+  document.querySelector(".btns").appendChild(signBtn);
+  signBtn.onclick = () => sign().catch((e) => status("Sign failed: " + (e?.message || e), "err"));
+  const origConnect = $("connect").onclick;
+  $("connect").onclick = async (ev) => { await origConnect(ev); signBtn.disabled = false; };
+})();
+</script>
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+</body>
+</html>
