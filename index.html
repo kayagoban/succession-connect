@@ -18,6 +18,19 @@
   button:disabled { background:#333; color:#888; cursor:not-allowed; }
   button.secondary { background:#333; color:#ccc; }
   #status { margin-top:14px; color:#aaa; min-height:1.4em; }
+  /* THE RECEIPT PANEL (colleague order, Dec 23 — "tonight? i want it right
+     now"): the tx is never anonymous again. Hash at broadcast, live poll
+     status, block number at inclusion, revert marker on failure. */
+  #receipt { margin-top:10px; padding:10px 12px; border:1px solid #2a2440;
+             border-radius:6px; background:#1c1730; font-size:13px;
+             font-family:ui-monospace,monospace; }
+  #receipt .rl { display:flex; justify-content:space-between; gap:12px;
+                 padding:2px 0; word-break:break-all; }
+  #receipt .rl span:first-child { color:#aaa; }
+  #receipt a { color:#6d4aff; }
+  #receipt .live { color:#6d4aff; }
+  #receipt .landed { color:#2ecc71; }
+  #receipt .reverted { color:#e67e22; }
   #status.ok { color:#2ecc71; }
   #status.err { color:#e67e22; }
   .hidden { display:none; }
@@ -70,6 +83,12 @@
 </div>
 
 <div id="status"></div>
+  <div id="receipt" class="hidden">
+    <div class="rl"><span>tx hash</span><span id="rcTx">—</span></div>
+    <div class="rl"><span>state</span><span id="rcState" class="live">broadcasting…</span></div>
+    <div class="rl"><span>block</span><span id="rcBlock">—</span></div>
+    <div class="rl"><span>mempool check</span><span id="rcMempool">—</span></div>
+  </div>
 
 <script>
 "use strict";
@@ -240,12 +259,36 @@ async function deploy(courier) {
   return txHash;
 }
 
-async function waitForIncluded(txHash) {
+async function waitForIncluded(txHash, courier) {
   status("Waiting for inclusion…");
   // The user's wallet supplies its own RPC; poll through the provider.
+  // Each tick also refreshes the receipt panel: block seen? mempool gap?
+  let ticks = 0;
   for (;;) {
     const r = await provider.request({ method: "eth_getTransactionReceipt", params: [txHash] });
-    if (r) return r;
+    if (r) {
+      const landed = r.status === "0x1";
+      document.getElementById("rcState").textContent = landed ? "INCLUDED ✓" : "REVERTED ✗";
+      document.getElementById("rcState").className = landed ? "landed" : "reverted";
+      document.getElementById("rcBlock").textContent = Number(BigInt(r.blockNumber));
+      document.getElementById("rcMempool").textContent = landed ? "cleared" : "executed, reverted";
+      return r;
+    }
+    ticks++;
+    try {
+      const cnt = (b) => provider.request({ method: "eth_getTransactionCount", params: [courier, b] });
+      const [latest, pending] = await Promise.all([cnt("latest"), cnt("pending")]);
+      const gap = Number(BigInt(pending)) - Number(BigInt(latest));
+      const el = document.getElementById("rcMempool");
+      el.textContent = gap > 0 ? `seen by nodes — ${gap} pending ahead/ queued` : "queued (pending == confirmed)";
+      el.className = gap > 0 ? "live" : "";
+    } catch { /* mempool probe is best-effort; the poll continues */ }
+    if (ticks === 15) {
+      // ~60 s without inclusion: name the suspicion where the human looks.
+      const el = document.getElementById("rcMempool");
+      if (!el.textContent.includes("seen by nodes")) el.textContent = "no mempool sighting — possibly dropped or underpriced";
+      status("Still waiting — check the receipt panel and Etherscan link.", "err");
+    }
     await new Promise((res) => setTimeout(res, 4000));
   }
 }
@@ -315,13 +358,35 @@ function paintRows(p) {
     }
   };
 
+  // THE RECEIPT PANEL (colleague order, Dec 23): three witnesses, painted
+  // live — (1) the hash, the instant the wallet returns it, linked to
+  // Etherscan; (2) mempool presence via eth_getTransactionCount
+  // (confirmed vs pending nonce gap = "seen by nodes"), refreshed on
+  // every poll tick; (3) the receipt's block + status on inclusion. A tx
+  // that silently starves in the mempool now SHOWS ITSELF starving —
+  // the Dec 23 tuition (three ghosts, no diagnostics) never repeats.
+  const rc = (id) => document.getElementById(id);
+  function showReceipt(txHash) {
+    $("receipt").classList.remove("hidden");
+    rc("rcTx").innerHTML = "";
+    const a = document.createElement("a");
+    a.href = `https://sepolia.etherscan.io/tx/${txHash}`;
+    a.textContent = txHash.slice(0, 10) + "…" + txHash.slice(-8);
+    a.target = "_blank";
+    rc("rcTx").appendChild(a);
+    rc("rcState").textContent = "in mempool / awaiting inclusion";
+    rc("rcState").className = "live";
+    rc("rcBlock").textContent = "—";
+    rc("rcMempool").textContent = "…";
+  }
   $("sign").onclick = async () => {
     $("sign").disabled = true; $("cancel2").disabled = true;
     try {
       const courier = $("courier").textContent;
       const txHash = await deploy(courier);
       status(`Broadcast: ${txHash}`, "ok");
-      const r = await waitForIncluded(txHash);
+      showReceipt(txHash);
+      const r = await waitForIncluded(txHash, courier);
       if (r.status === "0x1") {
         $("txLink").textContent = txHash;
         $("params").classList.add("hidden");
