@@ -55,8 +55,8 @@ watch it die.</p>
   class="wide" placeholder="0x… (prefilled from ?wallet= on the URL)"></span></div>
 <div class="row"><span>message</span><span class="v"><input id="message" class="wide"
   value="the mortality demo"></span></div>
-<div class="row"><span>height (the signature speaks as of this block)</span>
-  <span class="v"><input id="height" style="width:130px;text-align:right;"></span></div>
+<div class="row hidden" id="heightRow"><span id="heightLabel" title="The block height this signature speaks as of. A serial signature is bound to a block: the contract computes windowOf(height) = (height − birthHeight) / validityWindow and accepts the signature only while that window is the current one. Prefilled from the chain head (now + 1) when you connect, so the signature verifies immediately and stays valid until the window closes (validityWindow × 12 s ≈ 48 s). Editable — but a height in a past window, or beyond the ceiling (block + maxHeightAhead), is refused by the wallet or the contract.">height (the signature speaks as of this block)</span>
+  <span class="v"><input id="height" style="width:130px;text-align:right;" title="Prefilled from the chain head when connected: a block in the CURRENT window, so the signature verifies now and lives until the window closes (validityWindow × 12 s ≈ 48 s). Editable."></span></div>
 <div class="btns">
   <button id="connect">Connect Succession wallet</button>
   <button id="refresh" class="secondary" disabled>Refresh chain</button>
@@ -227,6 +227,11 @@ function paintBlob() {
 async function refreshChain() {
   const now = Number(await provider.request({ method: "eth_blockNumber" }));
   if (!$("height").value.trim()) $("height").value = now + 1;
+  // THE HEIGHT ROW APPEARS ONLY ONCE THE WALLET IS CONNECTED (colleague,
+  // Dec 24): before that there is no chain to read and no honest value —
+  // showing an empty box under a label just asks "what is this?". Hidden
+  // until this line (the first chain read), revealed with its prefill.
+  $("heightRow").classList.remove("hidden");
   if (!sched) await readSchedule();
   $("schedRow").classList.remove("hidden");
   if (blob) paintLiveness(now);
