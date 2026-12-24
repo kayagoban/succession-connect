@@ -61,7 +61,7 @@ watch it die.</p>
 <div class="row" id="messageRow"><span title="The text to sign. The wallet signs keccak256(utf8(message)) — the dapp passes these bytes; try anything.">message</span><span class="v"><input id="message" class="wide"
   value="the mortality demo" title="The message text. Hashed with keccak256(utf8(…)) and bound into the digest the wallet signs."></span></div>
 <div class="row hidden" id="typedRow"><span title="The EIP-712 payload, as an eth_signTypedData_v4 dapp would build it: { types, primaryType, domain, message }. The WALLET hashes it (TypedDataEncoder.hash) and binds the height on top — the serial digest is keccak256(abi.encode('SerialSigner', height, typedHash)).">typed data (EIP-712 JSON)</span><span class="v"><textarea id="typedData" rows="7" cols="52" style="font-family:ui-monospace,monospace;font-size:12px;width:100%;box-sizing:border-box;" title="EIP-712 structured data: types, primaryType, domain, message. Edit it — the serial digest commits to the wallet's EIP-712 hash of exactly this payload."></textarea></span></div>
-<div class="row hidden" id="heightRow"><span id="heightLabel" title="The block height the signature is bound to: the contract hashes it into the digest and derives the key's window from it — windowOf(height) = (height − birthHeight) / validityWindow. A key signs only inside its own window, and windows run on a fixed grid of validityWindow blocks starting at birthHeight (window start = birthHeight + w × validityWindow). So the signed block must fall in the window current at verification time; a window's last block gives the signature only one block of life. Prefilled to the next block when you connect — editable, but a height in a past window, or beyond the ceiling (block + maxHeightAhead), is refused by the wallet or the contract.">height (the block the signature is bound to)</span>
+<div class="row hidden" id="heightRow"><span id="heightLabel" title="The block height the signature names. Every validityWindow blocks the schedule has one key, and the height picks which: window w = (height − birthHeight) / validityWindow owns the key at leaf getLeafIndex(w + 1). Windows run on a fixed grid from birthHeight (window start = birthHeight + w × validityWindow), so a block near a window's end buys only a block or two of life. The height is also hashed into the digest (serialDigest(height, message)) — a blob cannot be replayed at another height. Prefilled to the window start when you connect — editable, but a height in a past window, or beyond the ceiling (block + maxHeightAhead), is refused by the wallet or the contract.">height (the block that picks the signing key)</span>
   <span class="v"><input id="height" style="width:130px;text-align:right;" title="The block the signature names. The contract derives the key's window from it: windowOf(height) = (height − birthHeight) / validityWindow, and the window is the half-open range [birthHeight + w × validityWindow, + validityWindow). A key signs within its window and dies when the window closes — so a height near the window's last block buys only a block or two of life."></span></div>
 <div class="btns">
   <button id="connect">Connect Succession wallet</button>
@@ -304,9 +304,21 @@ function paintLiveness(now) {
   const pill = $("pill");
   const named = Number(windowOf(blob.height));
   const cur = Number(windowOf(now));
-  if (cur === named) { pill.className = "pill live"; pill.textContent = "LIVE (window " + named + ")"; }
-  else if (cur > named) { pill.className = "pill dead"; pill.textContent = "DEAD (window " + named + " closed)"; }
-  else { pill.className = "pill grey"; pill.textContent = "FUTURE (window " + named + ", now " + cur + ")"; }
+  // the window is a block RANGE on the chain's grid — show it, so "LIVE" and
+  // "DEAD" have their arithmetic on their face.
+  const ws = Number(windowStart(named)), we = ws + Number(sched.vw) - 1;
+  const range = " (blocks " + ws + "–" + we + ")";
+  if (cur === named) {
+    pill.className = "pill live";
+    pill.textContent = "LIVE — window " + named + range + ", block " + Number(now) + " is inside it";
+  } else if (cur > named) {
+    pill.className = "pill dead";
+    const ago = Number(now) - we;   // we = the window's LAST block here
+    pill.textContent = "DEAD — window " + named + range + " closed " + ago + " block" + (ago === 1 ? "" : "s") + " ago";
+  } else {
+    pill.className = "pill grey";
+    pill.textContent = "FUTURE — window " + named + range + " is not current (now window " + cur + ")";
+  }
 }
 
 async function verify() {
@@ -359,7 +371,7 @@ async function verify() {
       // and how many blocks ago the boundary was crossed.
       const ws = Number(windowStart(named)), we = ws + Number(sched.vw);
       const signedAt = Number(blob.height);
-      const blocksAgo = Number(now) - we;
+      const blocksAgo = Number(now) - (we - 1);   // blocks since the window's last block
       $("verdictNote").textContent =
         "Window " + named + " was blocks " + ws + "–" + (we - 1) + " (window " + sched.vw + " blocks, starting at birth " + sched.birth + "). " +
         "This signature names block " + signedAt + " — block " + (signedAt - ws + 1) + " of " + sched.vw + " in that window. " +
