@@ -40,21 +40,6 @@
                    text-transform: uppercase; }
   body > *:not(#watermark) { position: relative; z-index: 1; }
   .explain { color:#aab; font-size:13px; }
-  /* THE ROLLING HDPATH (cssscript.com "rolling text effect", MIT, adapted):
-     a fixed-height window over a column of path lines; the column steps
-     `top` through a @keyframes slide so lines roll through the window like
-     a drum. The leaf n increments forever as the chain advances — the
-     column is rebuilt when windowOf(now) changes, one step per window. */
-  .roller { height: 1.4em; line-height: 1.4em; position: relative;
-            overflow: hidden; display: flex; align-items: center; }
-  .roller #rolltext { position: absolute; top: 0; left: 0; width: 100%;
-                      text-align: right; }
-  .roller #rolltext .line { height: 1.4em; line-height: 1.4em; white-space: nowrap; }
-  .roller.sliding #rolltext { animation: rollpath 0.45s ease-out 1; }
-  @keyframes rollpath {
-    0%   { top: 0; opacity: 1; }
-    100% { top: -1.4em; opacity: 0; }
-  }
 </style>
 </head>
 <body>
@@ -84,8 +69,6 @@ watch it die.</p>
 </div>
 <div class="row hidden" id="connRow"><span title="The chain the connected provider reports (eth_chainId): SEPOLIA, LOCALNET, MAINNET. The name comes from the chain, never a page constant.">chain</span><span class="v" id="chainName"></span></div>
 <div class="row hidden" id="schedRow"><span title="The wallet contract's own schedule facts (free eth_call reads): birthHeight — the block the schedule starts; validityWindow — blocks each window lasts (one window = one signing key); ceiling = maxHeightAhead — how far ahead of the current block a signed height may reach.">schedule (birth / window / ceiling)</span><span class="v" id="sched" title="birthHeight / validityWindow / maxHeightAhead, read from the contract"></span></div>
-<div class="row hidden" id="signerRow"><span title="The derivation path of the message signer — the key that signs the next serial message: the message lane m/44'/60'/23571113'/0/ with the leaf n = windowOf(current block). One key per window; n increments forever as the chain advances.">message signer hdpath</span>
-  <span class="v"><span class="roller" id="roller"><span id="rolltext"><span class="line" id="rollleaf">—</span></span></span></span></div>
 
 <h2>The blob</h2>
 <div id="blobBox" class="hidden">
@@ -216,40 +199,6 @@ const windowOf = (h) => (BigInt(h) - sched.birth) / sched.vw;
 // the window's block range: [windowStart(w), windowStart(w) + validityWindow)
 const windowStart = (w) => sched.birth + BigInt(w) * sched.vw;
 
-// ---------- the rolling signer path -----------------------------------------
-// m/44'/60'/23571113'/0/<n> — n = windowOf(current block), the window whose
-// key signs the next serial message. The leaf increments forever as the
-// chain advances; when it changes, the column rolls one line (cssscript
-// roller: the old leaf slides out of the clipped window, the new one in).
-const PATH_STEM = "m/44'/60'/23571113'/0/";
-let signerLeaf = null;
-function paintSignerPath(now) {
-  if (!sched) return;
-  const leaf = Number(windowOf(now));
-  if (signerLeaf === leaf) return;
-  const from = signerLeaf;
-  signerLeaf = leaf;
-  const roller = $("roller");
-  const box = $("rolltext");
-  const text = PATH_STEM + leaf;
-  if (from === null) {
-    box.innerHTML = `<span class="line">${text}</span>`;
-    $("signerRow").classList.remove("hidden");
-    return;
-  }
-  // slide the old line up and out, the new one in — then settle on it
-  box.innerHTML = `<span class="line">${PATH_STEM}${from}</span>` +
-                  `<span class="line">${text}</span>`;
-  roller.classList.remove("sliding");
-  void roller.offsetWidth;          // restart the animation
-  roller.classList.add("sliding");
-  const done = () => {
-    roller.classList.remove("sliding");
-    box.innerHTML = `<span class="line">${text}</span>`;
-  };
-  box.addEventListener("animationend", done, { once: true });
-}
-
 // ---------- 3. sign --------------------------------------------------------
 async function sign() {
   const lane = $("lane").value;
@@ -347,7 +296,6 @@ async function refreshChain() {
   $("height").value = Number(windowStart(windowOf(now)));
   $("heightRow").classList.remove("hidden");
   $("schedRow").classList.remove("hidden");
-  paintSignerPath(now);
   if (blob) paintLiveness(now);
   return now;
 }
