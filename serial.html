@@ -61,6 +61,8 @@ watch it die.</p>
 <div class="row" id="messageRow"><span title="The text to sign. The wallet signs keccak256(utf8(message)) — the dapp passes these bytes; try anything.">message</span><span class="v"><input id="message" class="wide"
   value="the mortality demo" title="The message text. Hashed with keccak256(utf8(…)) and bound into the digest the wallet signs."></span></div>
 <div class="row hidden" id="typedRow"><span title="The EIP-712 payload, as an eth_signTypedData_v4 dapp would build it: { types, primaryType, domain, message }. The WALLET hashes it (TypedDataEncoder.hash) and binds the height on top — the serial digest is keccak256(abi.encode('SerialSigner', height, typedHash)).">typed data (EIP-712 JSON)</span><span class="v"><textarea id="typedData" rows="7" cols="52" style="font-family:ui-monospace,monospace;font-size:12px;width:100%;box-sizing:border-box;" title="EIP-712 structured data: types, primaryType, domain, message. Edit it — the serial digest commits to the wallet's EIP-712 hash of exactly this payload."></textarea></span></div>
+<div class="row hidden" id="heightRow"><span id="heightLabel" title="The height the dapp names in its call: serial_signPersonal(message, height). A dapp fetches it near signing time (usually eth_blockNumber). It is hashed into the digest (serialDigest(height, message)) so a blob cannot be replayed at another height, and it picks the window: windowOf(height) = (height − birthHeight) / validityWindow owns the key that signs. Windows run on a fixed grid from birthHeight (window start = birthHeight + w × validityWindow) — the height picks a window, it does not start one, so a height near a window's end buys only a block or two of life. The blob is accepted only while that window is the current one. Guarded: a height in a past window, or beyond the ceiling (block + maxHeightAhead), is refused.">height (the dapp's chosen block — it picks the window)</span>
+  <span class="v"><input id="height" style="width:130px;text-align:right;" title="The block height the dapp names. Fetched at sign time (prefilled with the chain head). windowOf(height) picks the signing key's window; the blob verifies only while that window is current."></span></div>
 <div class="btns">
   <button id="connect">Connect Succession wallet</button>
   <button id="refresh" class="secondary" disabled>Refresh chain</button>
@@ -200,11 +202,12 @@ const windowStart = (w) => sched.birth + BigInt(w) * sched.vw;
 // ---------- 3. sign --------------------------------------------------------
 async function sign() {
   const lane = $("lane").value;
-  // A dapp signs as of the chain head — it does not ask the user for a block.
-  // The height is still an input to serial_signPersonal, but it is NOT the
-  // user's to choose: it is `now` (the current block), unmodified.
-  const height = String(await provider.request({ method: "eth_blockNumber" }).then((n) => Number(n)));
-  if (!/^\d+$/.test(height)) { status("chain head unavailable — cannot sign.", "err"); return; }
+  // A dapp names the height it signs as of — normally the chain head, fetched
+  // near signing time (ERC: "the dapp SHOULD fetch it near signing time").
+  // The field is that name; if it is empty, fall back to the chain head.
+  let height = $("height").value.trim();
+  if (!height) height = String(await provider.request({ method: "eth_blockNumber" }).then((n) => Number(n)));
+  if (!/^\d+$/.test(height)) { status("Height must be a decimal block number.", "err"); return; }
   let req;
   if (lane === "typed") {
     let typed;
@@ -280,10 +283,13 @@ async function refreshChain() {
   // (4 blocks ≈ 48 s) has moved on and the signature dies before it is
   // verified.
   //
-  // THE HEIGHT IS NOT A USER INPUT (colleague, Dec 26): the dapp signs as of
-  // the chain head — the height is `now`, not a choice. The row that asked
-  // for it was removed; the page supplies eth_blockNumber at sign time.
+  // THE HEIGHT IS THE DAPP'S CHOICE (colleague, Dec 26): the dapp names a
+  // block height; that number picks the window. Prefill at the chain head
+  // — what a dapp fetches near signing time — and show the row (a window
+  // start gives the full validityWindow of life; the head may not be one).
   if (!sched) await readSchedule();
+  $("height").value = now;
+  $("heightRow").classList.remove("hidden");
   $("schedRow").classList.remove("hidden");
   if (blob) paintLiveness(now);
   return now;
