@@ -195,7 +195,7 @@ async function readSchedule() {
 }
 const windowOf = (h) => (BigInt(h) - sched.birth) / sched.vw;
 // the window's block range: [windowStart(w), windowStart(w) + validityWindow)
-const windowStart = (w) => sched.birth + w * sched.vw;
+const windowStart = (w) => sched.birth + BigInt(w) * sched.vw;
 
 // ---------- 3. sign --------------------------------------------------------
 async function sign() {
