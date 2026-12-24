@@ -288,7 +288,12 @@ async function refreshChain() {
   // — what a dapp fetches near signing time — and show the row (a window
   // start gives the full validityWindow of life; the head may not be one).
   if (!sched) await readSchedule();
-  $("height").value = now;
+  // Prefill with the CURRENT WINDOW'S START (windowStart(windowOf(now))),
+  // not the raw head: the grid is fixed (birthHeight + w·validityWindow), so
+  // a head that lands near a boundary would sign with only a block or two of
+  // life left — the window can't be guaranteed to still hold the judge.
+  // Signing the window's first block gives the full validityWindow.
+  $("height").value = Number(windowStart(windowOf(now)));
   $("heightRow").classList.remove("hidden");
   $("schedRow").classList.remove("hidden");
   if (blob) paintLiveness(now);
