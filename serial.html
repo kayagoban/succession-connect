@@ -272,7 +272,11 @@ function paintBlob() {
 // ---------- 4. liveness + verify ------------------------------------------
 async function refreshChain() {
   const now = Number(await provider.request({ method: "eth_blockNumber" }));
-  if (!$("height").value.trim()) $("height").value = now + 1;
+  // ALWAYS refill to a fresh, reasonable height (colleague, Dec 25): a height
+  // left from an earlier connect can be a dozen blocks stale — the window
+  // (4 blocks ≈ 48 s) has moved on and the signature dies before it is
+  // verified. now + 1 = the next block, inside the current window.
+  $("height").value = now + 1;
   // THE HEIGHT ROW APPEARS ONLY ONCE THE WALLET IS CONNECTED (colleague,
   // Dec 24): before that there is no chain to read and no honest value —
   // showing an empty box under a label just asks "what is this?". Hidden
