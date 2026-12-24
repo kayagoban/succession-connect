@@ -45,6 +45,9 @@
                    color: rgba(210,255,225,0.10); transform: rotate(-45deg);
                    text-transform: uppercase; }
   body > *:not(#watermark) { position: relative; z-index: 1; }
+  .errbox { border:1px solid #c0392b; background:#2a1210; color:#f5c6c6;
+            padding:12px 14px; border-radius:6px; margin:10px 0;
+            font: 14px/1.45 ui-sans-serif,system-ui,sans-serif; }
 </style>
 </head>
 <body>
@@ -52,42 +55,51 @@
 <h1>Succession Wallet — Connect &amp; Deploy</h1>
 <p id="handoff">Reading the deployment parameters…</p>
 
+<div id="noCourier" class="errbox" style="display:none;">
+  <strong>No courier wallet detected.</strong><br>
+  Deploying needs an ordinary web3 wallet (a “courier”) — MetaMask, Rabby, or
+  any wallet other than Succession — to pay and sign the deployment
+  transaction. The Succession extension itself cannot sign on a web page,
+  and plays no part as the courier.<br><br>
+  Install or unlock a wallet, then reload this page.
+</div>
+
 <div id="params" class="hidden">
   <p>The Succession extension prepared a deployment for your wallet.
      Verify these values — they will be submitted exactly as shown.</p>
   <div id="rows"></div>
   <div id="picker" class="hidden">
-    <p>Several wallets are available. Choose the one that should pay and sign
+    <p title="A courier is any ordinary web3 wallet other than Succession (MetaMask, Rabby, …). It pays and signs the one-time deployment transaction — the extension itself cannot sign on a web page. The courier plays no further role in the wallet's life.">Several wallets are available. Choose the courier that should pay and sign
        the deployment:</p>
     <div id="pickerList" class="btns"></div>
   </div>
-  <div class="row"><span>funding (msg.value)</span><span class="v"><input id="fundAmt"
+  <div class="row"><span title="The ETH the wallet contract is created WITH — its starting balance. Sits inside the wallet until spent by the schedule's signer or released by a scrape. This is the one value on this page you may change.">funding (msg.value)</span><span class="v"><input id="fundAmt"
     value="0.2" inputmode="decimal"
-    style="width:110px;background:#222;color:#eee;border:1px solid #444;border-radius:4px;padding:4px;font-family:ui-monospace,monospace;"> ETH</span></div>
+    style="width:110px;background:#222;color:#eee;border:1px solid #444;border-radius:4px;padding:4px;font-family:ui-monospace,monospace;" title="Suggested 0.2 ETH on Sepolia. Amount is in ETH."> ETH</span></div>
   <div class="btns">
-    <button id="connect">Connect wallet</button>
+    <button id="connect" title="Pick the courier wallet (an ordinary web3 wallet — MetaMask, Rabby, …) that will pay and sign the deployment. Succession's own wallet cannot act as the courier.">Connect wallet</button>
   </div>
-  <div class="row hidden" id="courierRow"><span>connected courier</span><span class="v" id="courier"></span></div>
+  <div class="row hidden" id="courierRow"><span title="The web3 wallet paying for and signing the deployment (MetaMask, Rabby, …). It is NOT your Succession wallet — the extension cannot sign on a web page, so a separate wallet acts as the payment courier. Its only role here is to submit the createWallet transaction.">connected courier</span><span class="v" id="courier" title="The account the courier wallet exposed. Pays the deployment gas and the initial funding below. This account plays no part in the schedule — your signing keys live in the Succession extension."></span></div>
   <div class="btns">
-    <button id="sign" disabled>Sign &amp; deploy</button>
-    <button id="cancel2" class="secondary" disabled>Cancel</button>
+    <button id="sign" disabled title="The courier signs createWallet() with exactly the parameters shown above. After inclusion the wallet exists on the registry and the Succession extension takes over.">Sign &amp; deploy</button>
+    <button id="cancel2" class="secondary" disabled title="Abort the deployment. Nothing has been spent unless the transaction was already signed and sent.">Cancel</button>
   </div>
 </div>
 
 <div id="done" class="hidden">
   <h1>Wallet deployed</h1>
-  <div class="row"><span>wallet</span><span class="v" id="walletAddr"></span></div>
-  <div class="row"><span>tx</span><span class="v" id="txLink"></span></div>
+  <div class="row"><span title="The address of your new SuccessionWallet contract — the account dapps will see.">wallet</span><span class="v" id="walletAddr"></span></div>
+  <div class="row"><span title="The deployment transaction, viewable on a block explorer.">tx</span><span class="v" id="txLink"></span></div>
   <p>Return to the Succession extension tab — it will find the wallet on-chain
      and take you to your balance.</p>
 </div>
 
 <div id="status"></div>
   <div id="receipt" class="hidden">
-    <div class="rl"><span>tx hash</span><span id="rcTx">—</span></div>
-    <div class="rl"><span>state</span><span id="rcState" class="live">broadcasting…</span></div>
-    <div class="rl"><span>block</span><span id="rcBlock">—</span></div>
-    <div class="rl"><span>mempool check</span><span id="rcMempool">—</span></div>
+    <div class="rl"><span title="The deployment transaction's identifier.">tx hash</span><span id="rcTx" title="Shown the moment the courier signs.">—</span></div>
+    <div class="rl"><span title="Where the transaction is right now: broadcasting → queued → included (or failed).">state</span><span id="rcState" class="live" title="Updates live as the chain answers.">broadcasting…</span></div>
+    <div class="rl"><span title="The block that included the transaction — the wallet's birth block.">block</span><span id="rcBlock" title="Birth height: the schedule's windows are counted from here.">—</span></div>
+    <div class="rl"><span title="A best-effort look at the mempool: whether other nodes have seen the transaction waiting.">mempool check</span><span id="rcMempool" title="Best-effort; the receipt is the authority.">—</span></div>
   </div>
 
 <script>
@@ -204,7 +216,12 @@ async function connectWallet() {
   const announced = await discover6963();
   const candidates = courierCandidates(announced);
   if (candidates.length === 0) {
-    status("No wallet found. Install MetaMask or Rabby, then reload this page.", "err");
+    // THE NO-COURIER ERROR (colleague order, Dec 24): a visible, styled
+    // refusal in the page body — not just the status line. The courier
+    // concept is explained where the human is looking.
+    const box = $("noCourier");
+    box.style.display = "block";
+    status("No web3 wallet found in this browser.", "err");
     return null;
   }
   // More than one: the user chooses (never pick for them). One: use it.
@@ -297,7 +314,21 @@ async function waitForIncluded(txHash, courier) {
 let CURRENT = null;
 
 function paintRows(p) {
-  const row = ([k, v]) => `<div class="row"><span>${k}</span><span class="v">${v}</span></div>`;
+  // ERC-REGISTER TOOLTIPS (colleague order, Dec 24): every label explains
+  // what the field IS and WHY it matters; every value carries a concise
+  // hint. Brief and to-the-point, plain consequences over mechanism.
+  const TIP = {
+    "target": "The SuccessionRegistry contract — the chain's record of deployed wallets and their schedule roots. Every verifier reads the commitment here.",
+    "call": "The constructor call that births the wallet: it inscribes the schedule root on-chain and seats the first signer.",
+    "firstSigner": "The account in charge of the wallet on day one — the schedule's first window's key. It signs through the Succession extension, never through the courier.",
+    "stipend": "The per-action allowance the contract pays from its own balance, so schedule signatures never need ETH of their own.",
+    "validityWindow": "How long each signing key is valid: one window, one key. When the window closes the key is retired and the next one takes over.",
+    "scheduleWidth": "How many addresses the schedule pre-committed — each one is a future window's signing key, hashed into the root.",
+    "scheduleRoot": "The one-line cryptographic commitment over every address in the schedule. The chain stores only this; the keys stay with you.",
+    "maxHeightAhead": "Break-glass ceiling: how far into the future a signature may claim to speak. 0 would be strictest; this bounds expiry drift.",
+    "chain": "The chain the deployment will happen on. This page verifies the courier is connected to it before signing.",
+  };
+  const row = ([k, v]) => `<div class="row"><span title="${TIP[k] || ""}">${k}</span><span class="v" title="${TIP[k] || ""}">${v}</span></div>`;
   $("rows").innerHTML = [
     ["target", `SuccessionRegistry (${p.registry})`],
     ["call", "createWallet()"],
