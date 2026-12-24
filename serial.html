@@ -61,8 +61,8 @@ watch it die.</p>
 <div class="row" id="messageRow"><span title="The text to sign. The wallet signs keccak256(utf8(message)) — the dapp passes these bytes; try anything.">message</span><span class="v"><input id="message" class="wide"
   value="the mortality demo" title="The message text. Hashed with keccak256(utf8(…)) and bound into the digest the wallet signs."></span></div>
 <div class="row hidden" id="typedRow"><span title="The EIP-712 payload, as an eth_signTypedData_v4 dapp would build it: { types, primaryType, domain, message }. The WALLET hashes it (TypedDataEncoder.hash) and binds the height on top — the serial digest is keccak256(abi.encode('SerialSigner', height, typedHash)).">typed data (EIP-712 JSON)</span><span class="v"><textarea id="typedData" rows="7" cols="52" style="font-family:ui-monospace,monospace;font-size:12px;width:100%;box-sizing:border-box;" title="EIP-712 structured data: types, primaryType, domain, message. Edit it — the serial digest commits to the wallet's EIP-712 hash of exactly this payload."></textarea></span></div>
-<div class="row hidden" id="heightRow"><span id="heightLabel" title="The block height this signature speaks as of. A serial signature is bound to a block: the contract computes windowOf(height) = (height − birthHeight) / validityWindow and accepts the signature only while that window is the current one. Prefilled from the chain head (now + 1) when you connect, so the signature verifies immediately and stays valid until the window closes (validityWindow × 12 s ≈ 48 s). Editable — but a height in a past window, or beyond the ceiling (block + maxHeightAhead), is refused by the wallet or the contract.">height (the signature speaks as of this block)</span>
-  <span class="v"><input id="height" style="width:130px;text-align:right;" title="Prefilled from the chain head when connected: a block in the CURRENT window, so the signature verifies now and lives until the window closes (validityWindow × 12 s ≈ 48 s). Editable."></span></div>
+<div class="row hidden" id="heightRow"><span id="heightLabel" title="The block height the signature is bound to: the contract hashes it into the digest and derives the key's window from it — windowOf(height) = (height − birthHeight) / validityWindow. A key signs only inside its own window, and windows run on a fixed grid of validityWindow blocks starting at birthHeight (window start = birthHeight + w × validityWindow). So the signed block must fall in the window current at verification time; a window's last block gives the signature only one block of life. Prefilled to the next block when you connect — editable, but a height in a past window, or beyond the ceiling (block + maxHeightAhead), is refused by the wallet or the contract.">height (the block the signature is bound to)</span>
+  <span class="v"><input id="height" style="width:130px;text-align:right;" title="The block the signature names. The contract derives the key's window from it: windowOf(height) = (height − birthHeight) / validityWindow, and the window is the half-open range [birthHeight + w × validityWindow, + validityWindow). A key signs within its window and dies when the window closes — so a height near the window's last block buys only a block or two of life."></span></div>
 <div class="btns">
   <button id="connect">Connect Succession wallet</button>
   <button id="refresh" class="secondary" disabled>Refresh chain</button>
@@ -196,6 +196,8 @@ async function readSchedule() {
   $("sched").textContent = `birth ${birth}, window ${vw} blocks, ceiling ${ceiling}`;
 }
 const windowOf = (h) => (BigInt(h) - sched.birth) / sched.vw;
+// the window's block range: [windowStart(w), windowStart(w) + validityWindow)
+const windowStart = (w) => sched.birth + w * sched.vw;
 
 // ---------- 3. sign --------------------------------------------------------
 async function sign() {
@@ -249,7 +251,7 @@ async function sign() {
 
 function paintBlob() {
   const TITLES = {
-    "height (named)": "The block height named in the blob — the height the signature speaks as of. The contract computes windowOf(height); if that is the current window the signature is alive.",
+    "height (named)": "The block height named in the blob — the block the signature is bound to. The contract hashes it into the digest and derives the key's window from it: windowOf(height) = (height − birthHeight) / validityWindow. If that is the current window the signature is alive.",
     "serialKey (the window's key)": "The address recovered from the signature — the message-lane key for the named window (one key per window).",
     "signature": "The ECDSA signature over the height-bound digest; the contract recovers serialKey from it.",
     "leafNode": "The MMR node position of the window's leaf in the schedule — must equal getLeafIndex(windowOf(height) + 1).",
@@ -275,14 +277,24 @@ async function refreshChain() {
   // ALWAYS refill to a fresh, reasonable height (colleague, Dec 25): a height
   // left from an earlier connect can be a dozen blocks stale — the window
   // (4 blocks ≈ 48 s) has moved on and the signature dies before it is
-  // verified. now + 1 = the next block, inside the current window.
-  $("height").value = now + 1;
+  // verified.
+  //
+  // WINDOW START, not now + 1 (Dec 26): the window is a range on the chain's
+  // grid — [birthHeight + w*validityWindow, + validityWindow) — not a span
+  // that begins at the signed block. now + 1 is inside the current window
+  // only until the boundary; a height one block before it buys a single
+  // block of life while the page promised a full window. Prefill at the
+  // start of the current window (or the next block if the start is past)
+  // so the signature gets the whole validityWindow, as the copy says.
+  if (!sched) await readSchedule();
+  const curW = windowOf(now);
+  const wStart = Number(windowStart(curW));
+  $("height").value = Math.max(wStart, now + 1);
   // THE HEIGHT ROW APPEARS ONLY ONCE THE WALLET IS CONNECTED (colleague,
   // Dec 24): before that there is no chain to read and no honest value —
   // showing an empty box under a label just asks "what is this?". Hidden
   // until this line (the first chain read), revealed with its prefill.
   $("heightRow").classList.remove("hidden");
-  if (!sched) await readSchedule();
   $("schedRow").classList.remove("hidden");
   if (blob) paintLiveness(now);
   return now;
@@ -331,17 +343,31 @@ async function verify() {
   const named = Number(windowOf(blob.height)), cur = Number(windowOf(now));
   if (verdict === "TRUE") {
     $("verdictTitle").textContent = "The signature is current";
-    $("verdictNote").textContent = "Window " + named + " is the current window (" + cur +
-      "). The chain recovered the window's key from the raw digest, bound it to its leaf, " +
+    const wsn = Number(windowStart(named)), wen = wsn + Number(sched.vw);
+    $("verdictNote").textContent =
+      "Window " + named + " runs blocks " + wsn + "–" + (wen - 1) + " (window " + sched.vw + " blocks, starting at birth " + sched.birth + "), " +
+      "and block " + Number(now) + " is inside it — " + (wen - Number(now)) + " block" + (wen - Number(now) === 1 ? "" : "s") + " of life left. " +
+      "The chain recovered the window's key from the raw digest, bound it to its leaf, " +
       "and matched the proof against the inscribed root.";
     $("verdict").className = "v ok"; $("verdict").style.color = "#2ecc71";
     status("Verified TRUE — the window spoke.", "ok");
   } else {
     $("verdictTitle").textContent = dead ? "The signature is dead" : "The signature is invalid";
-    $("verdictNote").textContent = cur > named
-      ? "Window " + named + " closed " + (cur - named) + " window" + (cur - named > 1 ? "s" : "") + " ago " +
-        "(now window " + cur + "). The blob verifies NOTHING anymore — this is the mortality clause, witnessed."
-      : "The chain refused the blob — a malformed or forged proof. (A reverted view call is the contract's 'no'.)";
+    if (cur > named) {
+      // the window is a range on the chain's grid, not a span after the
+      // signed height: show the range, the signed block's place in it,
+      // and how many blocks ago the boundary was crossed.
+      const ws = Number(windowStart(named)), we = ws + Number(sched.vw);
+      const signedAt = Number(blob.height);
+      const blocksAgo = Number(now) - we;
+      $("verdictNote").textContent =
+        "Window " + named + " was blocks " + ws + "–" + (we - 1) + " (window " + sched.vw + " blocks, starting at birth " + sched.birth + "). " +
+        "This signature names block " + signedAt + " — block " + (signedAt - ws + 1) + " of " + sched.vw + " in that window. " +
+        "Judged at " + Number(now) + " (window " + cur + "), the window had closed " + blocksAgo + " block" + (blocksAgo === 1 ? "" : "s") + " ago. " +
+        "The blob verifies NOTHING anymore — this is the mortality clause, witnessed.";
+    } else {
+      $("verdictNote").textContent = "The chain refused the blob — a malformed or forged proof. (A reverted view call is the contract's 'no'.)";
+    }
     $("verdict").className = "v err"; $("verdict").style.color = "#e67e22";
     status(dead ? "REVERTED — the window is closed. The blob is dead." : "Rejected by the chain.", dead ? "err" : "err");
   }
