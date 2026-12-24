@@ -51,26 +51,26 @@ window closes. This page asks your Succession extension to sign one, shows every
 field of the returned blob, and verifies it against the chain — then lets you
 watch it die.</p>
 
-<div class="row"><span>wallet contract</span><span class="v"><input id="wallet"
-  class="wide" placeholder="0x… (prefilled from ?wallet= on the URL)"></span></div>
-<div class="row"><span>message</span><span class="v"><input id="message" class="wide"
-  value="the mortality demo"></span></div>
+<div class="row"><span title="The SuccessionWallet contract this demo talks to — its address is the one deployed by the setup wizard (walletOf on the registry). Prefilled from ?wallet= on the URL; editable.">wallet contract</span><span class="v"><input id="wallet"
+  class="wide" placeholder="0x… (prefilled from ?wallet= on the URL)" title="The SuccessionWallet contract address. Reads its schedule (birthHeight, validityWindow, maxHeightAhead) and calls isValidSerialSignature on it."></span></div>
+<div class="row"><span title="The text to sign. The wallet signs keccak256(utf8(message)) — the dapp passes these bytes; try anything.">message</span><span class="v"><input id="message" class="wide"
+  value="the mortality demo" title="The message text. Hashed with keccak256(utf8(…)) and bound into the digest the wallet signs."></span></div>
 <div class="row hidden" id="heightRow"><span id="heightLabel" title="The block height this signature speaks as of. A serial signature is bound to a block: the contract computes windowOf(height) = (height − birthHeight) / validityWindow and accepts the signature only while that window is the current one. Prefilled from the chain head (now + 1) when you connect, so the signature verifies immediately and stays valid until the window closes (validityWindow × 12 s ≈ 48 s). Editable — but a height in a past window, or beyond the ceiling (block + maxHeightAhead), is refused by the wallet or the contract.">height (the signature speaks as of this block)</span>
   <span class="v"><input id="height" style="width:130px;text-align:right;" title="Prefilled from the chain head when connected: a block in the CURRENT window, so the signature verifies now and lives until the window closes (validityWindow × 12 s ≈ 48 s). Editable."></span></div>
 <div class="btns">
   <button id="connect">Connect Succession wallet</button>
   <button id="refresh" class="secondary" disabled>Refresh chain</button>
 </div>
-<div class="row hidden" id="connRow"><span>chain</span><span class="v" id="chainName"></span></div>
-<div class="row hidden" id="schedRow"><span>schedule (birth / window / ceiling)</span><span class="v" id="sched"></span></div>
+<div class="row hidden" id="connRow"><span title="The chain the connected provider reports (eth_chainId): SEPOLIA, LOCALNET, MAINNET. The name comes from the chain, never a page constant.">chain</span><span class="v" id="chainName"></span></div>
+<div class="row hidden" id="schedRow"><span title="The wallet contract's own schedule facts (free eth_call reads): birthHeight — the block the schedule starts; validityWindow — blocks each window lasts (one window = one signing key); ceiling = maxHeightAhead — how far ahead of the current block a signed height may reach.">schedule (birth / window / ceiling)</span><span class="v" id="sched" title="birthHeight / validityWindow / maxHeightAhead, read from the contract"></span></div>
 
 <h2>The blob</h2>
 <div id="blobBox" class="hidden">
   <p class="explain">Returned by <code>serial_signPersonal(message, height)</code>,
   ABI-decoded field by field:</p>
   <div id="blobRows"></div>
-  <div class="row"><span>liveness (windowOf(height) vs windowOf(now))</span>
-    <span class="v"><span id="pill" class="pill grey">UNKNOWN</span></span></div>
+  <div class="row"><span title="Is the blob's named height still in the current window? windowOf(h) = (h − birthHeight) / validityWindow. LIVE = same window as now; DEAD = the window has closed (the mortality clause); FUTURE = a height ahead of now.">liveness (windowOf(height) vs windowOf(now))</span>
+    <span class="v"><span id="pill" class="pill grey" title="LIVE: windowOf(height) == windowOf(now). DEAD: the window has closed. FUTURE: height names a window ahead of now.">UNKNOWN</span></span></div>
   <div class="btns">
     <button id="verify">Verify on-chain</button>
   </div>
@@ -78,8 +78,8 @@ watch it die.</p>
 
 <div id="done" class="hidden">
   <h2 id="verdictTitle">Verdict</h2>
-  <div class="row"><span>isValidSerialSignature</span><span class="v" id="verdict"></span></div>
-  <div class="row"><span>judged at block</span><span class="v" id="verdictBlock"></span></div>
+  <div class="row"><span title="The contract's own verdict on this blob at the current block: TRUE — the window is current, the key recovers from the digest, its leaf is in the inscribed root; FALSE — a bad proof or a closed window; REVERTED — the contract refused (its no).">isValidSerialSignature</span><span class="v" id="verdict"></span></div>
+  <div class="row"><span title="The block number at which the chain call was made — the moment the verdict is as of. Re-verify at a later block to watch the same blob turn from TRUE to REVERTED.">judged at block</span><span class="v" id="verdictBlock"></span></div>
   <p class="explain" id="verdictNote"></p>
 </div>
 
@@ -211,7 +211,16 @@ async function sign() {
 }
 
 function paintBlob() {
-  const row = ([k, v]) => `<div class="row"><span>${k}</span><span class="v">${v}</span></div>`;
+  const TITLES = {
+    "height (named)": "The block height named in the blob — the height the signature speaks as of. The contract computes windowOf(height); if that is the current window the signature is alive.",
+    "serialKey (the window's key)": "The address recovered from the signature — the message-lane key for the named window (one key per window).",
+    "signature": "The ECDSA signature over the height-bound digest; the contract recovers serialKey from it.",
+    "leafNode": "The MMR node position of the window's leaf in the schedule — must equal getLeafIndex(windowOf(height) + 1).",
+    "width": "The schedule width (number of leaves) the proof is against — the tree the inscribed root commits to.",
+    "siblings": "The MMR sibling hashes: the merkle path from the window's leaf up to its peak.",
+    "peaks": "The MMR peaks the proof climbs to — their bagging equals the inscribed serialRoot.",
+  };
+  const row = ([k, v]) => `<div class="row"><span title="${TITLES[k] || ""}">${k}</span><span class="v">${v}</span></div>`;
   $("blobRows").innerHTML = [
     ["height (named)", blob.height],
     ["serialKey (the window's key)", blob.serialKey],
