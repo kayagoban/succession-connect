@@ -53,8 +53,14 @@ watch it die.</p>
 
 <div class="row"><span title="The SuccessionWallet contract this demo talks to — its address is the one deployed by the setup wizard (walletOf on the registry). Prefilled from ?wallet= on the URL; editable.">wallet contract</span><span class="v"><input id="wallet"
   class="wide" placeholder="0x… (prefilled from ?wallet= on the URL)" title="The SuccessionWallet contract address. Reads its schedule (birthHeight, validityWindow, maxHeightAhead) and calls isValidSerialSignature on it."></span></div>
-<div class="row"><span title="The text to sign. The wallet signs keccak256(utf8(message)) — the dapp passes these bytes; try anything.">message</span><span class="v"><input id="message" class="wide"
+<div class="row"><span title="Which serial signing call this page asks for. personal = serial_signPersonal(message, height) — the text is hashed keccak256(utf8(…)). typed = serial_signTypedData(typedData, height) — the EIP-712 payload {types, primaryType, domain, message} is hashed by the wallet and bound into the same serial digest.">signing lane</span><span class="v">
+  <select id="lane" title="personal = serial_signPersonal (text message); typed = serial_signTypedData (EIP-712 structured data).">
+    <option value="personal">personal — serial_signPersonal</option>
+    <option value="typed">typed — serial_signTypedData</option>
+  </select></span></div>
+<div class="row" id="messageRow"><span title="The text to sign. The wallet signs keccak256(utf8(message)) — the dapp passes these bytes; try anything.">message</span><span class="v"><input id="message" class="wide"
   value="the mortality demo" title="The message text. Hashed with keccak256(utf8(…)) and bound into the digest the wallet signs."></span></div>
+<div class="row hidden" id="typedRow"><span title="The EIP-712 payload, as an eth_signTypedData_v4 dapp would build it: { types, primaryType, domain, message }. The WALLET hashes it (TypedDataEncoder.hash) and binds the height on top — the serial digest is keccak256(abi.encode('SerialSigner', height, typedHash)).">typed data (EIP-712 JSON)</span><span class="v"><textarea id="typedData" rows="7" cols="52" style="font-family:ui-monospace,monospace;font-size:12px;width:100%;box-sizing:border-box;" title="EIP-712 structured data: types, primaryType, domain, message. Edit it — the serial digest commits to the wallet's EIP-712 hash of exactly this payload."></textarea></span></div>
 <div class="row hidden" id="heightRow"><span id="heightLabel" title="The block height this signature speaks as of. A serial signature is bound to a block: the contract computes windowOf(height) = (height − birthHeight) / validityWindow and accepts the signature only while that window is the current one. Prefilled from the chain head (now + 1) when you connect, so the signature verifies immediately and stays valid until the window closes (validityWindow × 12 s ≈ 48 s). Editable — but a height in a past window, or beyond the ceiling (block + maxHeightAhead), is refused by the wallet or the contract.">height (the signature speaks as of this block)</span>
   <span class="v"><input id="height" style="width:130px;text-align:right;" title="Prefilled from the chain head when connected: a block in the CURRENT window, so the signature verifies now and lives until the window closes (validityWindow × 12 s ≈ 48 s). Editable."></span></div>
 <div class="btns">
@@ -116,6 +122,26 @@ let sched = null;         // { birth, vw, ceiling }
 let blob = null;          // the decoded SerialBlob object
 let blobEncoded = null;   // its ABI encoding (for the verify call)
 
+// The typed lane's demo payload (the same domain/struct as typed_data.test.js):
+// EIP-712 domain + SerialDemo(address holder, string message, uint256 nonce).
+const DEMO_TYPED = {
+  types: {
+    SerialDemo: [
+      { name: "holder", type: "address" },
+      { name: "message", type: "string" },
+      { name: "nonce", type: "uint256" },
+    ],
+  },
+  primaryType: "SerialDemo",
+  domain: {
+    name: "Succession Serial Demo",
+    version: "1",
+    chainId: 11155111,
+    verifyingContract: "0x000000000000000000000000000000000000dEaD",
+  },
+  message: { holder: "0x" + "ab".repeat(20), message: "the mortality demo", nonce: 1 },
+};
+
 // ---------- 1. provider discovery (EIP-6963, filtered FOR the extension) --
 function discover6963() {
   return new Promise((resolve) => {
@@ -173,17 +199,28 @@ const windowOf = (h) => (BigInt(h) - sched.birth) / sched.vw;
 
 // ---------- 3. sign --------------------------------------------------------
 async function sign() {
-  const message = $("message").value;
+  const lane = $("lane").value;
   const height = $("height").value.trim();
-  if (!message) { status("A message is required.", "err"); return; }
   if (!/^\d+$/.test(height)) { status("Height must be a decimal block number.", "err"); return; }
+  let req;
+  if (lane === "typed") {
+    let typed;
+    try { typed = JSON.parse($("typedData").value); } catch (e) {
+      status("typed data must be valid JSON: " + (e?.message || e), "err"); return;
+    }
+    if (!typed.types || !typed.domain || typed.message == null) {
+      status("typed data needs { types, domain, message }.", "err"); return;
+    }
+    req = { method: "serial_signTypedData", params: [typed, height] };
+  } else {
+    const message = $("message").value;
+    if (!message) { status("A message is required.", "err"); return; }
+    req = { method: "serial_signPersonal", params: [message, height] };
+  }
   status("Asking the extension to sign… (approve in the confirm window)");
   let res;
   try {
-    res = await provider.request({
-      method: "serial_signPersonal",
-      params: [message, height],
-    });
+    res = await provider.request(req);
   } catch (e) {
     status("Signing refused: " + (e?.message || JSON.stringify(e)).slice(0, 200), "err");
     return;
@@ -262,7 +299,18 @@ async function verify() {
   const now = Number(await provider.request({ method: "eth_blockNumber" }));
   if (!sched) await readSchedule();
   paintLiveness(now);
-  const msgHash = ethers.keccak256(ethers.toUtf8Bytes($("message").value));
+  // The message the blob signs: for the personal lane keccak256(utf8(text));
+  // for the typed lane the WALLET-computed EIP-712 hash of the payload.
+  let msgHash;
+  if ($("lane").value === "typed") {
+    let typed;
+    try { typed = JSON.parse($("typedData").value); } catch (e) {
+      status("typed data must be valid JSON: " + (e?.message || e), "err"); return;
+    }
+    msgHash = ethers.TypedDataEncoder.hash(typed.domain, typed.types, typed.message);
+  } else {
+    msgHash = ethers.keccak256(ethers.toUtf8Bytes($("message").value));
+  }
   const data = SIG_ABI.encodeFunctionData("isValidSerialSignature",
     [msgHash, [blob.height, blob.serialKey, blob.signature, blob.leafNode, blob.width, blob.siblings, blob.peaks]]);
   let verdict, dead = false;
@@ -319,6 +367,15 @@ async function verify() {
   };
   $("refresh").onclick = async () => { try { await refreshChain(); status("Chain refreshed.", ""); } catch (e) { status("Refresh failed: " + (e?.message || e), "err"); } };
   $("verify").onclick = () => verify().catch((e) => status("Verify failed: " + (e?.message || e), "err"));
+  // The typed lane's demo payload prefilled; the row swaps with the lane.
+  $("typedData").value = JSON.stringify(DEMO_TYPED, null, 2);
+  const syncLane = () => {
+    const typed = $("lane").value === "typed";
+    $("typedRow").classList.toggle("hidden", !typed);
+    $("messageRow").classList.toggle("hidden", typed);
+  };
+  $("lane").onchange = syncLane;
+  syncLane();
   // Sign sits beside Connect once connected — add it dynamically to keep the
   // pre-connect view to one decision (the pair.js one-mode law).
   const signBtn = document.createElement("button");
