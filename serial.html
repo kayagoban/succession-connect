@@ -61,8 +61,6 @@ watch it die.</p>
 <div class="row" id="messageRow"><span title="The text to sign. The wallet signs keccak256(utf8(message)) — the dapp passes these bytes; try anything.">message</span><span class="v"><input id="message" class="wide"
   value="the mortality demo" title="The message text. Hashed with keccak256(utf8(…)) and bound into the digest the wallet signs."></span></div>
 <div class="row hidden" id="typedRow"><span title="The EIP-712 payload, as an eth_signTypedData_v4 dapp would build it: { types, primaryType, domain, message }. The WALLET hashes it (TypedDataEncoder.hash) and binds the height on top — the serial digest is keccak256(abi.encode('SerialSigner', height, typedHash)).">typed data (EIP-712 JSON)</span><span class="v"><textarea id="typedData" rows="7" cols="52" style="font-family:ui-monospace,monospace;font-size:12px;width:100%;box-sizing:border-box;" title="EIP-712 structured data: types, primaryType, domain, message. Edit it — the serial digest commits to the wallet's EIP-712 hash of exactly this payload."></textarea></span></div>
-<div class="row hidden" id="heightRow"><span id="heightLabel" title="The block height the signature names. Every validityWindow blocks the schedule has one key, and the height picks which: window w = (height − birthHeight) / validityWindow owns the key at leaf getLeafIndex(w + 1). Windows run on a fixed grid from birthHeight (window start = birthHeight + w × validityWindow), so a block near a window's end buys only a block or two of life. The height is also hashed into the digest (serialDigest(height, message)) — a blob cannot be replayed at another height. Prefilled to the window start when you connect — editable, but a height in a past window, or beyond the ceiling (block + maxHeightAhead), is refused by the wallet or the contract.">height (the block that picks the signing key)</span>
-  <span class="v"><input id="height" style="width:130px;text-align:right;" title="The block the signature names. The contract derives the key's window from it: windowOf(height) = (height − birthHeight) / validityWindow, and the window is the half-open range [birthHeight + w × validityWindow, + validityWindow). A key signs within its window and dies when the window closes — so a height near the window's last block buys only a block or two of life."></span></div>
 <div class="btns">
   <button id="connect">Connect Succession wallet</button>
   <button id="refresh" class="secondary" disabled>Refresh chain</button>
@@ -202,8 +200,11 @@ const windowStart = (w) => sched.birth + w * sched.vw;
 // ---------- 3. sign --------------------------------------------------------
 async function sign() {
   const lane = $("lane").value;
-  const height = $("height").value.trim();
-  if (!/^\d+$/.test(height)) { status("Height must be a decimal block number.", "err"); return; }
+  // A dapp signs as of the chain head — it does not ask the user for a block.
+  // The height is still an input to serial_signPersonal, but it is NOT the
+  // user's to choose: it is `now` (the current block), unmodified.
+  const height = String(await provider.request({ method: "eth_blockNumber" }).then((n) => Number(n)));
+  if (!/^\d+$/.test(height)) { status("chain head unavailable — cannot sign.", "err"); return; }
   let req;
   if (lane === "typed") {
     let typed;
@@ -251,7 +252,7 @@ async function sign() {
 
 function paintBlob() {
   const TITLES = {
-    "height (named)": "The block height named in the blob — the block the signature is bound to. The contract hashes it into the digest and derives the key's window from it: windowOf(height) = (height − birthHeight) / validityWindow. If that is the current window the signature is alive.",
+    "height (named)": "The chain head at the moment of signing — the block the signature names. The contract hashes it into the digest, so a blob cannot be replayed at another block, and derives the key's window from it: windowOf(height) = (height − birthHeight) / validityWindow. If that is the current window the signature is alive.",
     "serialKey (the window's key)": "The address recovered from the signature — the message-lane key for the named window (one key per window).",
     "signature": "The ECDSA signature over the height-bound digest; the contract recovers serialKey from it.",
     "leafNode": "The MMR node position of the window's leaf in the schedule — must equal getLeafIndex(windowOf(height) + 1).",
@@ -279,22 +280,10 @@ async function refreshChain() {
   // (4 blocks ≈ 48 s) has moved on and the signature dies before it is
   // verified.
   //
-  // WINDOW START, not now + 1 (Dec 26): the window is a range on the chain's
-  // grid — [birthHeight + w*validityWindow, + validityWindow) — not a span
-  // that begins at the signed block. now + 1 is inside the current window
-  // only until the boundary; a height one block before it buys a single
-  // block of life while the page promised a full window. Prefill at the
-  // start of the current window (or the next block if the start is past)
-  // so the signature gets the whole validityWindow, as the copy says.
+  // THE HEIGHT IS NOT A USER INPUT (colleague, Dec 26): the dapp signs as of
+  // the chain head — the height is `now`, not a choice. The row that asked
+  // for it was removed; the page supplies eth_blockNumber at sign time.
   if (!sched) await readSchedule();
-  const curW = windowOf(now);
-  const wStart = Number(windowStart(curW));
-  $("height").value = Math.max(wStart, now + 1);
-  // THE HEIGHT ROW APPEARS ONLY ONCE THE WALLET IS CONNECTED (colleague,
-  // Dec 24): before that there is no chain to read and no honest value —
-  // showing an empty box under a label just asks "what is this?". Hidden
-  // until this line (the first chain read), revealed with its prefill.
-  $("heightRow").classList.remove("hidden");
   $("schedRow").classList.remove("hidden");
   if (blob) paintLiveness(now);
   return now;
