@@ -113,14 +113,26 @@
 // Local development: serve this directory over http://127.0.0.1 (any static
 // server). Production home: GitHub Pages.
 
-const SEPOLIA = { chainId: "0xaa36a7", chainIdDec: 11155111,
-  chainName: "Sepolia",
-  // rpc.sepolia.org is DEAD (404 on POST, witnessed live Dec 20 — Rabby
-  // showed "RPC invalid" on the add-chain approval). The user's own node
-  // is the RPC the extension trusts; the chain definition advertises it.
-  rpcUrls: ["http://192.168.1.151:8546"],
-  nativeCurrency: { name: "Sepolia ETH", symbol: "SEP", decimals: 18 },
+// The chain descriptor is built FROM THE HANDOFF'S chainId — the extension
+// names the chain the wallet will live on, and this page asks the courier
+// wallet to be on that same chain. Sepolia is only the display-name fallback.
+const CHAIN_NAMES = { 1: "MAINNET", 11155111: "SEPOLIA", 31337: "LOCALNET" };
+const CHAIN_DEFS = {
+  11155111: {
+    chainName: "Sepolia",
+    // rpc.sepolia.org is DEAD (404 on POST, witnessed live Dec 20 — Rabby
+    // showed "RPC invalid" on the add-chain approval). The user's own node
+    // is the RPC the extension trusts; the chain definition advertises it.
+    rpcUrls: ["http://192.168.1.151:8546"],
+    nativeCurrency: { name: "Sepolia ETH", symbol: "SEP", decimals: 18 },
+  },
+  31337: {
+    chainName: "Localnet",
+    rpcUrls: ["http://127.0.0.1:8545"],
+    nativeCurrency: { name: "Localnet ETH", symbol: "ETH", decimals: 18 },
+  },
 };
+const hexChainId = (dec) => "0x" + Number(dec).toString(16);
 
 const $ = (id) => document.getElementById(id);
 const status = (msg, cls) => { const s = $("status"); s.textContent = msg; s.className = cls || ""; };
@@ -140,7 +152,7 @@ function readParams() {
   if (!/^0x[0-9a-fA-F]{40}$/.test(p.registry)) return { error: "bad registry address" };
   if (!/^0x[0-9a-fA-F]{40}$/.test(p.firstSigner)) return { error: "bad firstSigner address" };
   if (!/^0x[0-9a-fA-F]{64}$/.test(p.scheduleRoot)) return { error: "bad scheduleRoot" };
-  if (Number(p.chainId) !== SEPOLIA.chainIdDec) return { error: `unsupported chain ${p.chainId} — this page deploys to Sepolia` };
+  if (!/^\d+$/.test(p.chainId)) return { error: `bad chainId ${p.chainId}` };
   for (const k of ["stipend", "validityWindow", "scheduleWidth", "maxHeightAhead"])
     if (!/^\d+$/.test(p[k])) return { error: `bad ${k}` };
   // THE FUNDING IS COLLECTED HERE (colleague order, Dec 21): the extension
@@ -232,12 +244,14 @@ async function connectWallet() {
   return accounts[0];
 }
 
-async function assertSepolia() {
+async function assertChain(chainIdDec) {
+  const want = hexChainId(chainIdDec);
+  const name = CHAIN_NAMES[Number(chainIdDec)] || `chain ${chainIdDec}`;
   const cid = await provider.request({ method: "eth_chainId" });
-  if (cid === SEPOLIA.chainId) return;
-  status("Asking the wallet to switch to Sepolia…");
+  if (cid === want) return;
+  status(`Asking the wallet to switch to ${name}…`);
   try {
-    await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: SEPOLIA.chainId }] });
+    await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: want }] });
   } catch (e) {
     // 4902 = unrecognized chain: add it. Some wallets (Rabby witnessed
     // live, Dec 20) reject the switch with the message text
@@ -245,7 +259,9 @@ async function assertSepolia() {
     // wallet_switchEthereumChain first" instead of the numeric code —
     // treat a chain-recognition refusal as the add-chain path either way.
     if (e?.code === 4902 || /unrecognized chain/i.test(e?.message || "")) {
-      await provider.request({ method: "wallet_addEthereumChain", params: [SEPOLIA] });
+      const def = CHAIN_DEFS[Number(chainIdDec)];
+      if (!def) throw e; // unknown chain with no definition — nothing to add
+      await provider.request({ method: "wallet_addEthereumChain", params: [{ chainId: want, ...def }] });
     } else throw e;
   }
 }
@@ -338,7 +354,7 @@ function paintRows(p) {
     ["scheduleWidth", p.scheduleWidth],
     ["scheduleRoot", p.scheduleRoot],
     ["maxHeightAhead", `${p.maxHeightAhead} blocks`],
-    ["chain", "Sepolia"],
+    ["chain", CHAIN_NAMES[Number(p.chainId)] || `CHAIN ${p.chainId}`],
   ].map(row).join("");
 }
 
@@ -363,13 +379,12 @@ function paintRows(p) {
     try {
       const courier = await connectWallet();
       if (!courier) return; // status already explains
-      await assertSepolia();
+      await assertChain(p.chainId);
       // Watermark names the chain from the chain itself: eth_chainId via
       // the courier's provider (the chain answers; the page never assumes).
       try {
         const cid = Number(await provider.request({ method: "eth_chainId" }));
-        const names = { 1: "MAINNET", 11155111: "SEPOLIA", 31337: "LOCALNET" };
-        $("watermarkText").textContent = names[cid] || `CHAIN ${cid}`;
+        $("watermarkText").textContent = CHAIN_NAMES[cid] || `CHAIN ${cid}`;
       } catch (e) { /* watermark stays empty rather than lying */ }
       $("courier").textContent = courier;
       // THE BUTTON STAYS (colleague order, Dec 21): Connect wallet turns
@@ -400,11 +415,18 @@ function paintRows(p) {
   function showReceipt(txHash) {
     $("receipt").classList.remove("hidden");
     rc("rcTx").innerHTML = "";
-    const a = document.createElement("a");
-    a.href = `https://sepolia.etherscan.io/tx/${txHash}`;
-    a.textContent = txHash.slice(0, 10) + "…" + txHash.slice(-8);
-    a.target = "_blank";
-    rc("rcTx").appendChild(a);
+    // Explorer per chain: sepolia.etherscan.io answers for 11155111; a
+    // localnet has no explorer, so the hash is shown as plain text.
+    const cid = Number(CURRENT.params.chainId);
+    const EXPLORER = { 11155111: "https://sepolia.etherscan.io" }[cid];
+    const short = txHash.slice(0, 10) + "…" + txHash.slice(-8);
+    if (EXPLORER) {
+      const a = document.createElement("a");
+      a.href = `${EXPLORER}/tx/${txHash}`;
+      a.textContent = short;
+      a.target = "_blank";
+      rc("rcTx").appendChild(a);
+    } else rc("rcTx").textContent = short;
     rc("rcState").textContent = "in mempool / awaiting inclusion";
     rc("rcState").className = "live";
     rc("rcBlock").textContent = "—";
