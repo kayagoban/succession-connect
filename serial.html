@@ -103,9 +103,14 @@ watch it die.</p>
 // chain (never a page constant — the funding page's ruling, kept).
 
 const SERIAL_RDNS = "io.pqsidecar.succession";
-const BLOB_ABI = ["uint64","address","bytes","uint256","uint256","bytes32[]","bytes32[]"];
+// THE VANILLA BLOB (Dec 29): 6 fields, no peaks. leafIndex is 0-BASED
+// (leafIndex == windowOf(height)); the tree is a fixed-width vanilla
+// Merkle tree (OZ conventions: double-keccak leaf, sorted-pair node), the
+// proof is one sibling path, and the root they climb to is the inscribed
+// serialRoot. The MMR blob (leafNode/peaks, 1-based) is retired.
+const BLOB_ABI = ["uint64","address","bytes","uint256","uint256","bytes32[]"];
 const SIG_ABI = new ethers.Interface([
-  "function isValidSerialSignature(bytes32,(uint64,address,bytes,uint256,uint256,bytes32[],bytes32[])) view returns (bool)",
+  "function isValidSerialSignature(bytes32,(uint64,address,bytes,uint256,uint256,bytes32[])) view returns (bool)",
   "function deployHeight() view returns (uint64)",
   "function validityWindow() view returns (uint64)",
   "function maxHeightAhead() view returns (uint64)",
@@ -237,15 +242,14 @@ async function sign() {
   const coder = new ethers.AbiCoder();
   const values = typeof res === "string"
     ? coder.decode(BLOB_ABI, res)
-    : [res.height, res.serialKey, res.signature, res.leafNode, res.width, res.siblings, res.peaks];
+    : [res.height, res.serialKey, res.signature, res.leafIndex, res.width, res.siblings];
   blob = {
     height: values[0].toString(),
     serialKey: values[1],
     signature: values[2],
-    leafNode: values[3].toString(),
+    leafIndex: values[3].toString(),
     width: values[4].toString(),
     siblings: values[5],
-    peaks: values[6],
   };
   blobEncoded = coder.encode(BLOB_ABI, values);
   paintBlob();
@@ -258,20 +262,18 @@ function paintBlob() {
     "height (named)": "The chain head at the moment of signing — the block the signature names. The contract hashes it into the digest, so a blob cannot be replayed at another block, and derives the key's window from it: windowOf(height) = (height − deployHeight) / validityWindow. If that is the current window the signature is alive.",
     "serialKey (the window's key)": "The address recovered from the signature — the message-lane key for the named window (one key per window).",
     "signature": "The ECDSA signature over the height-bound digest; the contract recovers serialKey from it.",
-    "leafNode": "The MMR node position of the window's leaf in the schedule — must equal getLeafIndex(windowOf(height) + 1).",
-    "width": "The schedule width (number of leaves) the proof is against — the tree the inscribed root commits to.",
-    "siblings": "The MMR sibling hashes: the merkle path from the window's leaf up to its peak.",
-    "peaks": "The MMR peaks the proof climbs to — their bagging equals the inscribed serialRoot.",
+    "leafIndex": "The 0-based index of the window's leaf in the schedule — must equal windowOf(height). (The MMR era's 1-based leafNode is retired.)",
+    "width": "The schedule width (number of leaves) the proof is against — the fixed-width vanilla tree the inscribed root commits to. Power of two.",
+    "siblings": "The Merkle sibling hashes: the path from the window's leaf up to the tree's single root.",
   };
   const row = ([k, v]) => `<div class="row"><span title="${TITLES[k] || ""}">${k}</span><span class="v">${v}</span></div>`;
   $("blobRows").innerHTML = [
     ["height (named)", blob.height],
     ["serialKey (the window's key)", blob.serialKey],
     ["signature", blob.signature.slice(0, 42) + "…(" + (blob.signature.length - 2) / 2 + " bytes)"],
-    ["leafNode", blob.leafNode],
+    ["leafIndex", blob.leafIndex],
     ["width", blob.width],
     ["siblings", `${blob.siblings.length} hashes`],
-    ["peaks", `${blob.peaks.length} hashes`],
   ].map(row).join("");
 }
 
@@ -340,7 +342,7 @@ async function verify() {
     msgHash = ethers.keccak256(ethers.toUtf8Bytes($("message").value));
   }
   const data = SIG_ABI.encodeFunctionData("isValidSerialSignature",
-    [msgHash, [blob.height, blob.serialKey, blob.signature, blob.leafNode, blob.width, blob.siblings, blob.peaks]]);
+    [msgHash, [blob.height, blob.serialKey, blob.signature, blob.leafIndex, blob.width, blob.siblings]]);
   let verdict, dead = false;
   try {
     const r = await ethCall(wallet, data);
