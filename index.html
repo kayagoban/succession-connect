@@ -140,9 +140,9 @@ const status = (msg, cls) => { const s = $("status"); s.textContent = msg; s.cla
 // -- 1. read the handoff --------------------------------------------------
 function readParams() {
   const q = new URLSearchParams(location.search);
-  const need = ["registry", "chainId", "firstSigner", "stipend", "hdPathIndex",
-                "scheduleOrigin", "validityWindow", "scheduleWidth", "scheduleRoot",
-                "maxHeightAhead"];
+  const need = ["registry", "chainId", "registryKey", "firstSigner", "stipend",
+                "hdPathIndex", "scheduleOrigin", "validityWindow", "scheduleWidth",
+                "scheduleRoot", "maxHeightAhead"];
   const p = {};
   for (const k of need) {
     const v = q.get(k);
@@ -151,6 +151,7 @@ function readParams() {
   }
   // shape checks: refuse malformed handoffs loudly, never guess
   if (!/^0x[0-9a-fA-F]{40}$/.test(p.registry)) return { error: "bad registry address" };
+  if (!/^0x[0-9a-fA-F]{40}$/.test(p.registryKey)) return { error: "bad registryKey address" };
   if (!/^0x[0-9a-fA-F]{40}$/.test(p.firstSigner)) return { error: "bad firstSigner address" };
   if (!/^0x[0-9a-fA-F]{64}$/.test(p.scheduleRoot)) return { error: "bad scheduleRoot" };
   if (!/^\d+$/.test(p.chainId)) return { error: `bad chainId ${p.chainId}` };
@@ -164,9 +165,9 @@ function readParams() {
   return { p };
 }
 
-const CREATE_WALLET_SELECTOR = "0xb9589737"; // keccak(createWallet(address,uint256,uint64,uint64,uint64,uint256,bytes32,uint64))[:4]
+const CREATE_WALLET_SELECTOR = "0x4c591579"; // keccak(createWallet(address,address,uint256,uint64,uint64,uint64,uint256,bytes32,uint64))[:4]
 
-// Minimal ABI encoder — this page stays dependency-free. Selector + 8 words:
+// Minimal ABI encoder — this page stays dependency-free. Selector + 9 words:
 // addresses left-padded into a word, bytes32 verbatim, numbers padded.
 function encodeCreateWallet(p) {
   const word = (v) => {
@@ -177,6 +178,7 @@ function encodeCreateWallet(p) {
   };
   const addrWord = (a) => a.toLowerCase().replace(/^0x/, "").padStart(64, "0");
   return CREATE_WALLET_SELECTOR +
+    addrWord(p.registryKey) +
     addrWord(p.firstSigner) +
     word(BigInt(p.stipend)) +
     word(BigInt(p.hdPathIndex)) +
@@ -340,6 +342,7 @@ function paintRows(p) {
   const TIP = {
     "target": "The SuccessionRegistry contract — the chain's record of deployed wallets and their schedule roots. Every verifier reads the commitment here.",
     "call": "The constructor call that births the wallet: it inscribes the schedule root on-chain and seats the first signer.",
+    "registryKey": "The pointer address the registry maps to your wallet — the canonical m/44'/60'/0'/0/0 address of the mnemonic that owns the wallet. It funds nothing; the connected wallet pays.",
     "firstSigner": "The account in charge of the wallet on day one — the signer seat derived at the block the extension read (m/44'/60'/235711'/0/<hdPathIndex>). It signs through the Succession extension, never through the courier.",
     "hdPathIndex": "The named deploy seat: the block height the extension read when it prepared this deployment. The chain's clock names the seat; no two wallets from one seed share one.",
     "scheduleOrigin": "The block at which the mined message schedule begins. The leaf for window i is at windowStart(i) = scheduleOrigin + i*validityWindow.",
@@ -354,6 +357,7 @@ function paintRows(p) {
   $("rows").innerHTML = [
     ["target", `SuccessionRegistry (${p.registry})`],
     ["call", "createWallet()"],
+    ["registryKey", p.registryKey],
     ["firstSigner", p.firstSigner],
     ["hdPathIndex", `${p.hdPathIndex} (seat: the block read)`],
     ["scheduleOrigin", p.scheduleOrigin],
@@ -464,9 +468,12 @@ function paintRows(p) {
           const announced = await discover6963();
           const succ = announced.find((d) => d.info?.rdns === "io.pqsidecar.succession");
           if (!succ?.provider?.request) throw new Error("Succession extension not found (no EIP-6963 announcement)");
+          // The registry is keyed by the registryKey (the pointer: the
+          // wallet mnemonic's 44'/60'/0'/0/0 address) — pass it, not the
+          // courier and not the firstSigner seat.
           await succ.provider.request({
             method: "succession_deploymentIncluded",
-            params: [CURRENT.params.firstSigner],
+            params: [CURRENT.params.registryKey],
           });
         } catch (e) {
           status(`Deployed, but the extension did not answer (${e?.message || e}). ` +
