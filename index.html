@@ -140,8 +140,9 @@ const status = (msg, cls) => { const s = $("status"); s.textContent = msg; s.cla
 // -- 1. read the handoff --------------------------------------------------
 function readParams() {
   const q = new URLSearchParams(location.search);
-  const need = ["registry", "chainId", "firstSigner", "stipend", "validityWindow",
-                "scheduleWidth", "scheduleRoot", "maxHeightAhead"];
+  const need = ["registry", "chainId", "firstSigner", "stipend", "hdPathIndex",
+                "scheduleOrigin", "validityWindow", "scheduleWidth", "scheduleRoot",
+                "maxHeightAhead"];
   const p = {};
   for (const k of need) {
     const v = q.get(k);
@@ -153,7 +154,8 @@ function readParams() {
   if (!/^0x[0-9a-fA-F]{40}$/.test(p.firstSigner)) return { error: "bad firstSigner address" };
   if (!/^0x[0-9a-fA-F]{64}$/.test(p.scheduleRoot)) return { error: "bad scheduleRoot" };
   if (!/^\d+$/.test(p.chainId)) return { error: `bad chainId ${p.chainId}` };
-  for (const k of ["stipend", "validityWindow", "scheduleWidth", "maxHeightAhead"])
+  for (const k of ["stipend", "hdPathIndex", "scheduleOrigin", "validityWindow",
+                   "scheduleWidth", "maxHeightAhead"])
     if (!/^\d+$/.test(p[k])) return { error: `bad ${k}` };
   // THE FUNDING IS COLLECTED HERE (colleague order, Dec 21): the extension
   // no longer sends an amount — this page names it, the user types it,
@@ -162,9 +164,9 @@ function readParams() {
   return { p };
 }
 
-const CREATE_WALLET_SELECTOR = "0x68bf0502"; // keccak(createWallet(address,uint256,uint64,uint256,bytes32,uint64))[:4]
+const CREATE_WALLET_SELECTOR = "0xb9589737"; // keccak(createWallet(address,uint256,uint64,uint64,uint64,uint256,bytes32,uint64))[:4]
 
-// Minimal ABI encoder — this page stays dependency-free. Selector + 6 words:
+// Minimal ABI encoder — this page stays dependency-free. Selector + 8 words:
 // addresses left-padded into a word, bytes32 verbatim, numbers padded.
 function encodeCreateWallet(p) {
   const word = (v) => {
@@ -177,6 +179,8 @@ function encodeCreateWallet(p) {
   return CREATE_WALLET_SELECTOR +
     addrWord(p.firstSigner) +
     word(BigInt(p.stipend)) +
+    word(BigInt(p.hdPathIndex)) +
+    word(BigInt(p.scheduleOrigin)) +
     word(Number(p.validityWindow)) +
     word(BigInt(p.scheduleWidth)) +
     word(p.scheduleRoot) +
@@ -336,7 +340,9 @@ function paintRows(p) {
   const TIP = {
     "target": "The SuccessionRegistry contract — the chain's record of deployed wallets and their schedule roots. Every verifier reads the commitment here.",
     "call": "The constructor call that births the wallet: it inscribes the schedule root on-chain and seats the first signer.",
-    "firstSigner": "The account in charge of the wallet on day one — the schedule's first window's key. It signs through the Succession extension, never through the courier.",
+    "firstSigner": "The account in charge of the wallet on day one — the signer seat derived at the block the extension read (m/44'/60'/235711'/0/<hdPathIndex>). It signs through the Succession extension, never through the courier.",
+    "hdPathIndex": "The named deploy seat: the block height the extension read when it prepared this deployment. The chain's clock names the seat; no two wallets from one seed share one.",
+    "scheduleOrigin": "The block at which the mined message schedule begins. The leaf for window i is at windowStart(i) = scheduleOrigin + i*validityWindow.",
     "stipend": "The per-action allowance the contract pays from its own balance, so schedule signatures never need ETH of their own.",
     "validityWindow": "How long each signing key is valid: one window, one key. When the window closes the key is retired and the next one takes over.",
     "scheduleWidth": "How many addresses the schedule pre-committed — each one is a future window's signing key, hashed into the root.",
@@ -349,6 +355,8 @@ function paintRows(p) {
     ["target", `SuccessionRegistry (${p.registry})`],
     ["call", "createWallet()"],
     ["firstSigner", p.firstSigner],
+    ["hdPathIndex", `${p.hdPathIndex} (seat: the block read)`],
+    ["scheduleOrigin", p.scheduleOrigin],
     ["stipend", `${(Number(p.stipend) / 1e18).toFixed(4)} ETH`],
     ["validityWindow", `${p.validityWindow} blocks`],
     ["scheduleWidth", p.scheduleWidth],
