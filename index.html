@@ -141,8 +141,8 @@ const status = (msg, cls) => { const s = $("status"); s.textContent = msg; s.cla
 function readParams() {
   const q = new URLSearchParams(location.search);
   const need = ["registry", "chainId", "registryKey", "firstSigner", "stipend",
-                "hdPathIndex", "scheduleOrigin", "validityWindow", "scheduleWidth",
-                "scheduleRoot", "maxHeightAhead"];
+                "transactionRoot", "hdPathIndex", "blockOrigin", "scheduleOrigin",
+                "validityWindow", "scheduleWidth", "scheduleRoot", "maxHeightAhead"];
   const p = {};
   for (const k of need) {
     const v = q.get(k);
@@ -153,9 +153,10 @@ function readParams() {
   if (!/^0x[0-9a-fA-F]{40}$/.test(p.registry)) return { error: "bad registry address" };
   if (!/^0x[0-9a-fA-F]{40}$/.test(p.registryKey)) return { error: "bad registryKey address" };
   if (!/^0x[0-9a-fA-F]{40}$/.test(p.firstSigner)) return { error: "bad firstSigner address" };
+  if (!/^0x[0-9a-fA-F]{64}$/.test(p.transactionRoot)) return { error: "bad transactionRoot" };
   if (!/^0x[0-9a-fA-F]{64}$/.test(p.scheduleRoot)) return { error: "bad scheduleRoot" };
   if (!/^\d+$/.test(p.chainId)) return { error: `bad chainId ${p.chainId}` };
-  for (const k of ["stipend", "hdPathIndex", "scheduleOrigin", "validityWindow",
+  for (const k of ["stipend", "hdPathIndex", "blockOrigin", "scheduleOrigin", "validityWindow",
                    "scheduleWidth", "maxHeightAhead"])
     if (!/^\d+$/.test(p[k])) return { error: `bad ${k}` };
   // THE FUNDING IS COLLECTED HERE (colleague order, Dec 21): the extension
@@ -165,9 +166,9 @@ function readParams() {
   return { p };
 }
 
-const CREATE_WALLET_SELECTOR = "0x4c591579"; // keccak(createWallet(address,address,uint256,uint64,uint64,uint64,uint256,bytes32,uint64))[:4]
+const CREATE_WALLET_SELECTOR = "0x09576dd5"; // keccak(createWallet(address,address,uint256,bytes32,uint64,uint32,uint64,uint64,uint256,bytes32,uint64))[:4]
 
-// Minimal ABI encoder — this page stays dependency-free. Selector + 9 words:
+// Minimal ABI encoder — this page stays dependency-free. Selector + 11 words:
 // addresses left-padded into a word, bytes32 verbatim, numbers padded.
 function encodeCreateWallet(p) {
   const word = (v) => {
@@ -181,7 +182,9 @@ function encodeCreateWallet(p) {
     addrWord(p.registryKey) +
     addrWord(p.firstSigner) +
     word(BigInt(p.stipend)) +
+    word(p.transactionRoot) +
     word(BigInt(p.hdPathIndex)) +
+    word(BigInt(p.blockOrigin)) +
     word(BigInt(p.scheduleOrigin)) +
     word(Number(p.validityWindow)) +
     word(BigInt(p.scheduleWidth)) +
@@ -343,8 +346,10 @@ function paintRows(p) {
     "target": "The SuccessionRegistry contract — the chain's record of deployed wallets and their schedule roots. Every verifier reads the commitment here.",
     "call": "The constructor call that births the wallet: it inscribes the schedule root on-chain and seats the first signer.",
     "registryKey": "The pointer address the registry maps to your wallet — the canonical m/44'/60'/0'/0/0 address of the mnemonic that owns the wallet. It funds nothing; the connected wallet pays.",
-    "firstSigner": "The account in charge of the wallet on day one — the signer seat derived at the block the extension read (m/44'/60'/235711'/0/<hdPathIndex>). It signs through the Succession extension, never through the courier.",
-    "hdPathIndex": "The named deploy seat: the block height the extension read when it prepared this deployment. The chain's clock names the seat; no two wallets from one seed share one.",
+    "firstSigner": "The account in charge of the wallet on day one — the first key of the committed list, derived at m/44'/60'/235711'/<blockOrigin>'/0. It signs through the Succession extension, never through the courier.",
+    "transactionRoot": "The one-line commitment over every key this wallet will ever use, each key hashed with its position in the list. lock() proves a successor against it — it can never be any other address.",
+    "blockOrigin": "The block height the extension read at deployment — the family segment of the key derivation. Two wallets from one seed get different families, so the same index names different keys.",
+    "hdPathIndex": "The position in the committed key list that the current signer holds. Starts at 0 — the first key — and advances one step per lock.",
     "scheduleOrigin": "The block at which the mined message schedule begins. The leaf for window i is at windowStart(i) = scheduleOrigin + i*validityWindow.",
     "stipend": "The per-action allowance the contract pays from its own balance, so schedule signatures never need ETH of their own.",
     "validityWindow": "How long each signing key is valid: one window, one key. When the window closes the key is retired and the next one takes over.",
@@ -359,7 +364,9 @@ function paintRows(p) {
     ["call", "createWallet()"],
     ["registryKey", p.registryKey],
     ["firstSigner", p.firstSigner],
-    ["hdPathIndex", `${p.hdPathIndex} (seat: the block read)`],
+    ["transactionRoot", p.transactionRoot],
+    ["blockOrigin", `${p.blockOrigin} (deploy block)`],
+    ["hdPathIndex", `${p.hdPathIndex} (position in the committed list)`],
     ["scheduleOrigin", p.scheduleOrigin],
     ["stipend", `${(Number(p.stipend) / 1e18).toFixed(4)} ETH`],
     ["validityWindow", `${p.validityWindow} blocks`],
